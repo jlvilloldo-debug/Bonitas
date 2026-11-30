@@ -1,0 +1,10 @@
+{
+  "appId": "ar.bonita.app",
+  "appName": "Bonita",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

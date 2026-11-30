@@ -58,8 +58,10 @@ const Logic = (() => {
 
   function sanitizeState(raw) {
     const out = { version: 2, updatedAt: 0, name: '', sound: true, showNumbers: true, energy: null, tasks: [], goals: [], weekGoals: [], blooms: [], recent: [], examples: false,
-      profile: { age: 0, height: 0, weight: 0, activity: 'poca' }, meals: [], acts: [], water: [] };
+      profile: { age: 0, height: 0, weight: 0, activity: 'poca' }, meals: [], acts: [], water: [], screen: [], appCats: {}, pet: null, petInviteHidden: false };
     if (!obj(raw)) return out;
+    out.petInviteHidden = raw.petInviteHidden === true;
+    out.pet = sanitizePet(raw.pet);
     const seen = new Set();
     const fixId = id => { let v = (typeof id === 'string' && ID_RE.test(id) && !seen.has(id)) ? id : uid(); while (seen.has(v)) v = uid(); seen.add(v); return v; };
     out.updatedAt = num(raw.updatedAt);
@@ -121,6 +123,21 @@ const Logic = (() => {
       wdates.add(w.date); out.water.push({ date: w.date, count: Math.max(0, Math.min(20, Math.round(w.count))) });
     }
     out.recent = arr(raw.recent).filter(x => typeof x === 'string' && /^[a-z0-9]{1,8}$/.test(x)).slice(-12);
+    // Tiempo en el celu: a la nube solo van totales por día, nunca nombres de apps
+    const sdates = new Set();
+    for (const d of arr(raw.screen).slice(-120)) {
+      if (!obj(d) || !isDateStr(d.date) || sdates.has(d.date)) continue;
+      sdates.add(d.date);
+      const mins = v => (typeof v === 'number' && Number.isFinite(v)) ? Math.max(0, Math.min(1440, Math.round(v))) : 0;
+      out.screen.push({ date: d.date, ocio: mins(d.ocio), prod: mins(d.prod), otro: mins(d.otro) });
+    }
+    if (obj(raw.appCats)) {
+      let n = 0;
+      for (const k of Object.keys(raw.appCats)) {
+        if (n >= 300) break;
+        if (PKG_RE.test(k) && SCREEN_CATS.includes(raw.appCats[k])) { out.appCats[k] = raw.appCats[k]; n++; }
+      }
+    }
     return out;
   }
 
@@ -279,6 +296,156 @@ const Logic = (() => {
     return { target: tg, meals, total };
   }
 
+  // ---- Tiempo en el celu ----
+  const PKG_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+){1,10}$/;
+  const SCREEN_CATS = ['ocio', 'prod', 'otro'];
+  const APP_CATALOG = {
+    ocio: ['com.instagram.android', 'com.instagram.barcelona', 'com.zhiliaoapp.musically', 'com.ss.android.ugc.trill', 'com.google.android.youtube',
+      'com.facebook.katana', 'com.facebook.lite', 'com.twitter.android', 'com.snapchat.android', 'com.netflix.mediaclient', 'com.spotify.music',
+      'com.mercadolibre', 'com.disney.disneyplus', 'com.amazon.avod.thirdpartyclient', 'com.wbd.stream', 'com.hbo.hbonow', 'com.pinterest',
+      'com.reddit.frontpage', 'tv.twitch.android.app', 'com.einnovation.temu', 'com.zzkko', 'com.alibaba.aliexpresshd', 'com.supercell.clashroyale',
+      'com.king.candycrushsaga', 'com.roblox.client', 'com.tinder', 'com.bumble.app', 'com.pedidosya', 'com.rappi.client', 'com.star.android',
+      'com.google.android.apps.youtube.music', 'com.shazam.android', 'com.mojang.minecraftpe', 'com.mercadopago.wallet.games'],
+    prod: ['com.google.android.apps.classroom', 'com.moodle.moodlemobile', 'com.microsoft.teams', 'com.google.android.apps.docs.editors.docs',
+      'com.google.android.apps.docs.editors.sheets', 'com.google.android.apps.docs.editors.slides', 'com.google.android.apps.docs',
+      'com.microsoft.office.word', 'com.microsoft.office.excel', 'com.microsoft.office.powerpoint', 'com.microsoft.office.officehubrow',
+      'com.google.android.gm', 'com.microsoft.office.outlook', 'com.google.android.calendar', 'us.zoom.videomeetings', 'com.google.android.apps.meetings',
+      'com.google.android.apps.tachyon', 'notion.id', 'com.duolingo', 'com.linkedin.android', 'com.adobe.reader', 'com.google.android.keep',
+      'com.Slack', 'com.google.android.apps.translate', 'org.khanacademy.android', 'com.canva.editor', 'com.microsoft.todos', 'com.todoist',
+      'com.trello', 'com.google.android.apps.tasks', 'com.quizlet.quizletandroid', 'com.photomath.mathsolver', 'com.wolfram.android.alpha',
+      'com.google.android.apps.bard', 'com.openai.chatgpt', 'com.anthropic.claude', 'com.microsoft.math', 'ar.bonita.app'],
+  };
+  const BROWSERS = ['com.android.chrome', 'org.mozilla.firefox', 'com.sec.android.app.sbrowser', 'com.opera.browser', 'com.microsoft.emmx',
+    'com.brave.browser', 'com.opera.mini.native', 'com.mi.globalbrowser', 'com.huawei.browser', 'com.duckduckgo.mobile.android'];
+  const CATALOG_MAP = (() => { const m = new Map(); for (const c of Object.keys(APP_CATALOG)) for (const p of APP_CATALOG[c]) m.set(p, c); return m; })();
+  function isBrowser(pkg) { return BROWSERS.includes(pkg); }
+  function classifyApp(pkg, overrides) {
+    if (typeof pkg !== 'string') return 'otro';
+    if (obj(overrides) && Object.prototype.hasOwnProperty.call(overrides, pkg) && SCREEN_CATS.includes(overrides[pkg])) return overrides[pkg];
+    if (CATALOG_MAP.has(pkg)) return CATALOG_MAP.get(pkg);
+    if (/(^|\.)(game|games|juego|juegos)(\.|$)/i.test(pkg)) return 'ocio';
+    return 'otro';
+  }
+  function sanitizeUso(raw) {
+    if (!obj(raw) || !Array.isArray(raw.apps)) return [];
+    const out = [], seen = new Set();
+    for (const a of raw.apps.slice(0, 200)) {
+      if (!obj(a) || typeof a.pkg !== 'string' || !PKG_RE.test(a.pkg) || seen.has(a.pkg)) continue;
+      if (typeof a.ms !== 'number' || !Number.isFinite(a.ms) || a.ms <= 0 || a.ms > 8 * 86400000) continue;
+      seen.add(a.pkg);
+      out.push({ pkg: a.pkg, nombre: cleanText(a.nombre, 40) || a.pkg, ms: Math.round(a.ms) });
+    }
+    return out.sort((x, y) => y.ms - x.ms);
+  }
+  function summarizeUso(apps, overrides) {
+    const r = { ocio: 0, prod: 0, otro: 0, total: 0, apps: [] };
+    for (const a of apps) { const cat = classifyApp(a.pkg, overrides); r[cat] += a.ms; r.total += a.ms; r.apps.push(Object.assign({}, a, { cat })); }
+    r.apps.sort((x, y) => y.ms - x.ms);
+    return r;
+  }
+  function fmtDur(ms) {
+    if (!(ms > 0)) return '0 min';
+    const m = Math.floor(ms / 60000);
+    if (m < 1) return '< 1 min';
+    const hh = Math.floor(m / 60), mm = m % 60;
+    return hh ? (mm ? `${hh} h ${mm} min` : `${hh} h`) : `${mm} min`;
+  }
+  function dayRange(d) { const p = d.split('-').map(Number); const a = new Date(p[0], p[1] - 1, p[2]).getTime(); const b = new Date(p[0], p[1] - 1, p[2] + 1).getTime(); return [a, b]; }
+
+  // ---- Mi compañero (mascota) ----
+  const PET_SPECIES = ['perro', 'gato', 'conejo'];
+  const PET_DEFAULT = { main: '#c8a070', second: '#8c704e' };
+  const HEX_RE = /^#[0-9a-f]{6}$/;
+  function sanitizePet(p) {
+    if (!obj(p)) return null;
+    const name = cleanText(p.name, 20); if (!name) return null;
+    const c = obj(p.colors) ? p.colors : {};
+    const main = typeof c.main === 'string' && HEX_RE.test(c.main.toLowerCase()) ? c.main.toLowerCase() : PET_DEFAULT.main;
+    const second = typeof c.second === 'string' && HEX_RE.test(c.second.toLowerCase()) ? c.second.toLowerCase() : PET_DEFAULT.second;
+    return { name, species: pick(p.species, PET_SPECIES, 'perro'), status: pick(p.status, ['conmigo', 'recuerdo'], 'conmigo'),
+      voice: pick(p.voice, ['acompana', 'habla'], 'acompana'), colors: { main, second }, hidden: p.hidden === true,
+      anniversary: isDateStr(p.anniversary) ? p.anniversary : '' };
+  }
+  const hex2 = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  // Color principal = promedio de la zona central de la foto; secundario = más oscuro (o más claro si ya es oscuro)
+  function petColorsFromPixels(px) {
+    if (!px || typeof px.length !== 'number' || px.length < 4) return Object.assign({}, PET_DEFAULT);
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i + 3 < px.length; i += 4) { if (px[i + 3] < 128) continue; r += px[i]; g += px[i + 1]; b += px[i + 2]; n++; }
+    if (!n) return Object.assign({}, PET_DEFAULT);
+    r /= n; g /= n; b /= n;
+    const lum = Math.sqrt(0.299 * r * r + 0.587 * g * g + 0.114 * b * b); // brillo percibido (HSP)
+    const k = lum < 60 ? 1.8 : 0.7;
+    const sec = v => lum < 60 ? Math.min(255, v * k + 25) : v * k;
+    return { main: '#' + hex2(r) + hex2(g) + hex2(b), second: '#' + hex2(sec(r)) + hex2(sec(g)) + hex2(sec(b)) };
+  }
+  const PET_MSG = {
+    conmigo: ['{n} te acompaña hoy: ¡vamos con todo! 🐾', '{n} cree en vos, y no se equivoca 💛', 'Hoy, como {n}: disfrutá lo simple ☀️',
+      '{n} diría: un mimo y seguimos 🌿', 'Con {n} de tu lado, todo es más liviano 💪', '{n} festeja cada cosa que tachás 🎉', 'Date un mimo hoy, como los que le das a {n} 🫶'],
+    habla: {
+      perro: ['¡Guau! Hoy vamos a tener un gran día 🐶', '¡Te espero con la cola a mil! Vos podés 🐾', 'Si te cansás, venís y nos acurrucamos 💤', 'Un paseíto y a seguir, ¿dale? 🦴'],
+      gato: ['Miau. Hoy te toca brillar 🐱', 'Yo duermo, vos conquistás el mundo 😼', 'Prrr… qué orgullo me das 💛', 'Siesta merecida después de tachar todo 💤'],
+      conejo: ['¡Saltito de alegría por vos! 🐰', 'Pasito a pasito se llega lejos 🥕', 'Hoy vamos con calma y con todo 🌸', 'Orejas arriba: ¡vos podés! 💛'],
+    },
+    recuerdo: ['{n} te acompaña en cada paso de hoy 🌈', 'Lo que aprendiste con {n} sigue con vos 💛', 'Hoy, un pensamiento lindo para {n} 🌸',
+      'El amor que le diste a {n} también es para vos hoy 🫶', '{n} vive en cada momento lindo que compartieron ✨', 'Llevá hoy la alegría que te dio {n} 🌈'],
+    recuerdoHabla: ['Estoy en cada rayito de sol que te toca hoy 🌈', 'Me quedo con todos los mimos que me diste 💛', 'Seguí adelante, que te acompaño desde el arcoíris 🌈', 'Hoy sonrío con vos, aunque no me veas ✨'],
+    aniversario: 'Hoy recordamos a {n} con todo el cariño 💛 Si querés, mirá sus recuerdos.',
+  };
+  const PET_TAP = { perro: ['¡Guau! 🐾', '*mueve la cola*', '¡Más mimos! 💛'], gato: ['Prrr 💤', '*se estira*', 'Miau 😽'], conejo: ['*saltito* 🐰', '*mueve la nariz*', '¡Hop! 🥕'], recuerdo: ['💛', '🌈', '✨ Con vos'] };
+  function isPetAnniversary(pet, date) { return !!(pet && pet.status === 'recuerdo' && pet.anniversary && isDateStr(date) && pet.anniversary.slice(5) === date.slice(5)); }
+  function petDailyMessage(pet, date) {
+    if (!pet || !isDateStr(date)) return '';
+    const fill = tpl => tpl.split('{n}').join(pet.name);
+    if (isPetAnniversary(pet, date)) return fill(PET_MSG.aniversario);
+    let bank;
+    if (pet.status === 'recuerdo') bank = pet.voice === 'habla' ? PET_MSG.recuerdoHabla : PET_MSG.recuerdo;
+    else bank = pet.voice === 'habla' ? PET_MSG.habla[pet.species] : PET_MSG.conmigo;
+    const day = Math.floor(Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8)) / 86400000);
+    let msg = bank[day % bank.length];
+    if (pet.voice === 'habla') msg = pet.name + ': ' + msg;
+    return fill(msg);
+  }
+  function petTapReaction(pet, i) {
+    const bank = pet && pet.status === 'recuerdo' ? PET_TAP.recuerdo : PET_TAP[(pet && pet.species) || 'perro'] || PET_TAP.perro;
+    return bank[Math.abs(Math.floor(i || 0)) % bank.length];
+  }
+
+  // ---- Ánimo en la foto (lectura local, aproximada) ----
+  const MOODS = {
+    feliz: { emoji: '😄', titulo: 'Te veo feliz' }, sorprendida: { emoji: '😮', titulo: 'Te veo sorprendida' },
+    tranquila: { emoji: '😌', titulo: 'Te veo tranquila' }, triste: { emoji: '🥺', titulo: 'Te veo un poquito bajón' },
+    enojada: { emoji: '😤', titulo: 'Te veo con algo de bronca' }, preocupada: { emoji: '😟', titulo: 'Te veo preocupada' },
+    molesta: { emoji: '😒', titulo: 'Te veo medio molesta' }, sincara: { emoji: '📸', titulo: 'No encontré tu cara' },
+  };
+  const EXPR_TO_MOOD = { happy: 'feliz', surprised: 'sorprendida', neutral: 'tranquila', sad: 'triste', angry: 'enojada', fearful: 'preocupada', disgusted: 'molesta' };
+  function moodFromExpressions(expr) {
+    let best = null, score = 0;
+    if (obj(expr)) for (const k of Object.keys(EXPR_TO_MOOD)) {
+      const v = expr[k];
+      if (typeof v === 'number' && Number.isFinite(v) && v > score) { score = v; best = k; }
+    }
+    return best ? { mood: EXPR_TO_MOOD[best], score } : { mood: 'sincara', score: 0 };
+  }
+  const MOOD_MESSAGES = {
+    feliz: ['¡Esa sonrisa es contagiosa! Guardala para todo el día ✨', 'Con esa cara de felicidad, el día ya es tuyo 🌸', 'Qué lindo verte así. Que te dure, te lo merecés 💖', 'Si la alegría tuviera foto, sería esta 📸', 'Esa energía linda que tenés hoy, compartila: se multiplica 🌈'],
+    sorprendida: ['¡Esa cara de "¿qué pasó?"! Que la sorpresa sea de las buenas 🎉', 'Ojos bien abiertos: lista para lo que venga ✨', 'Te veo con chispa. ¡Aprovechala! ⚡', 'La vida te sorprende y vos la sorprendés a ella 😉'],
+    tranquila: ['Se te ve en paz. Qué buen lugar para estar 🌿', 'Calma y foco: combo perfecto para hoy 🍃', 'Tranqui y segura. Así se hacen las cosas grandes 💪', 'Tu calma también es un superpoder ✨', 'Hoy fluís. Seguí a tu ritmo 🌊'],
+    triste: ['Está bien no estar bien. Hoy tratate con mimos 💛', 'Los días grises también pasan. De a poquito, vos podés 🌧️🌈', 'No tenés que poder con todo hoy. Elegí una sola cosa chiquita y listo 🌱', 'Mandale un mensaje a alguien que te quiera. Hace bien 💌', 'Tus emociones son válidas. Un té, una manta y una serie también cuentan 🫖'],
+    enojada: ['Respirá hondo tres veces: inhalá en 4, soltá en 6 🌬️', 'Enojarse es humano. Date un ratito antes de responder a nada 🧘‍♀️', 'Esa energía se puede usar a favor: una caminata o un tema fuerte, a full 🎧', 'Anotá qué te enojó y después soltalo. Vos mandás 📝'],
+    preocupada: ['Anotá lo que te inquieta y elegí un solo primer paso 📝', 'Una cosa a la vez. Lo que está en tus manos, lo vas a resolver 💪', 'Respirá. No tenés que tener todas las respuestas hoy 🌿', 'Lo que hoy pesa, mañana se ve más chiquito. Confiá en vos 💛'],
+    molesta: ['Algo no te cerró, ¿no? Date permiso de alejarte un rato 🚶‍♀️', 'Poné un tema que te guste y bajá un cambio 🎶', 'No todo merece tu energía. Elegí tus batallas 😉', 'Un vaso de agua, tres respiraciones y seguimos ✨'],
+    sincara: ['¡Linda foto! Para leer tu ánimo probá una selfie de frente y con buena luz 📸', 'No encontré tu cara, pero igual te digo: hoy va a ser un buen día 🌸', 'Probá con otra foto donde se te vea bien la cara ☀️', 'Sin cara no hay lectura, pero sí buena onda: ¡vos podés! 💖'],
+  };
+  function pickMoodMessage(mood, recent, rand) {
+    rand = rand || Math.random; recent = Array.isArray(recent) ? recent : [];
+    const key = Object.prototype.hasOwnProperty.call(MOOD_MESSAGES, mood) ? mood : 'sincara';
+    const all = MOOD_MESSAGES[key].map((text, i) => ({ id: key + i, text }));
+    const fresh = all.filter(m => !recent.includes(m.id));
+    const pool = fresh.length ? fresh : all;
+    return pool[Math.min(pool.length - 1, Math.floor(rand() * pool.length))];
+  }
+
   const PHRASES = [
     ['p01', '¡Tachado! Qué placer, por favor. 💅', ['any']],
     ['p02', 'Una menos. Sos una máquina imparable. 🚀', ['any']],
@@ -325,7 +492,9 @@ const Logic = (() => {
 
   return { CATS, WEIGHTS, ENERGIES, MEALS, ACTIVITY_LEVELS, MAX_ITEMS, MAX_WEEKGOALS, MAX_TEXT, uid, dateToStr, isDateStr, addDays, daysBetween, weekday, weekStart, weekDates,
     cleanText, sanitizeState, pruneOld, orderTasks, rollover, goalProgress, pickPhrase, pushRecent, weekSummary, kcalBurned, dailyNeed, dayBalance,
-    FOODS, ACTIVITIES, MENU_COMBOS, proposeMenu, PHRASES };
+    FOODS, ACTIVITIES, MENU_COMBOS, proposeMenu, PHRASES,
+    PET_SPECIES, sanitizePet, petColorsFromPixels, petDailyMessage, petTapReaction, isPetAnniversary,
+    SCREEN_CATS, classifyApp, isBrowser, sanitizeUso, summarizeUso, fmtDur, dayRange, MOODS, MOOD_MESSAGES, moodFromExpressions, pickMoodMessage };
 })();
 /*LOGIC-END*/
 
@@ -335,6 +504,7 @@ const Logic = (() => {
   const OWNER_KEY = 'bonita.owner';
   const SKIP_KEY = 'bonita.sinCuenta';
   const LAST_KEY = 'bonita.ultimaSync';
+  const MEDIA_OWNER_KEY = 'bonita.recuerdosDe';
   const SVGNS = 'http://www.w3.org/2000/svg';
   const CAT_LABEL = { facu: 'Facultad', empleo: 'Empleo', salud: 'Salud', ocio: 'Ocio', comida: 'Comida' };
   const WEIGHT_LABEL = { liviana: 'Liviana', media: 'Media', pesada: 'Pesada' };
@@ -351,7 +521,7 @@ const Logic = (() => {
   const DOW_LONG = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
   // ---- Construcción segura del DOM: nunca innerHTML; solo textContent y una lista cerrada de atributos ----
-  const SAFE_ATTRS = /^(class|id|type|role|for|value|placeholder|maxlength|min|max|step|aria-[a-z]+|data-[a-z]+|tabindex|autocomplete|inputmode|title|name|disabled|required|minlength)$/;
+  const SAFE_ATTRS = /^(class|id|type|role|for|value|placeholder|maxlength|min|max|step|aria-[a-z]+|data-[a-z]+|tabindex|autocomplete|inputmode|title|name|disabled|required|minlength|accept)$/;
   const EVENTS = { onclick: 'click', onsubmit: 'submit', oninput: 'input', onchange: 'change', onkeydown: 'keydown' };
   function h(tag, props, ...kids) {
     const el = document.createElement(tag);
@@ -382,6 +552,7 @@ const Logic = (() => {
   const today = () => L.dateToStr(new Date());
   let state = L.sanitizeState(null), storageOk = true, movedNotice = 0;
   const ui = { tab: 'hoy', date: today(), form: { cat: 'facu', weight: 'media' }, goalForm: { cat: 'facu' }, mealSel: 'desayuno', foodQuery: '', actSel: 'a01',
+    celu: { estado: 'inicio', modo: 'hoy', dias: {}, ejemplo: false }, compa: { editing: false, form: null, media: null, confirm: null, busy: false }, petTap: null, petTapN: 0, foto: { estado: 'inicio' }, moodRecent: [],
     menu: null, confirm: null, settings: false, login: false, migrate: false, loginErr: '', loginBusy: false, celebrate: null, toast: null };
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -487,7 +658,7 @@ const Logic = (() => {
     function schedulePush() { if (!client || !user || !ready) return; clearTimeout(timer); timer = setTimeout(() => { push(); }, 1500); }
     function wipeLocal() { state = L.sanitizeState(null); lsDel(KEY); lsDel(OWNER_KEY); lsDel(LAST_KEY); }
     function hasOwnData(st) {
-      return !!(st.name || st.profile.age || st.profile.weight || ['tasks', 'goals', 'weekGoals', 'meals', 'acts'].some(k => st[k].some(x => !x.ex)));
+      return !!(st.name || st.pet || st.profile.age || st.profile.weight || ['tasks', 'goals', 'weekGoals', 'meals', 'acts'].some(k => st[k].some(x => !x.ex)));
     }
     async function onUser(u) {
       const prev = user; user = u; ready = false;
@@ -506,8 +677,8 @@ const Logic = (() => {
     async function resolveMigration(upload) {
       ui.migrate = false;
       if (!user) return;
-      if (upload) { state.updatedAt = Date.now(); lsDel(LAST_KEY); lsSet(KEY, JSON.stringify(state)); }
-      else wipeLocal();
+      if (upload) { state.updatedAt = Date.now(); lsDel(LAST_KEY); lsSet(KEY, JSON.stringify(state)); lsSet(MEDIA_OWNER_KEY, user.id); }
+      else { wipeLocal(); Media.clear().catch(() => {}); }
       lsSet(OWNER_KEY, user.id);
       renderOverlays(); await pull();
     }
@@ -533,7 +704,7 @@ const Logic = (() => {
     async function deleteAccount() {
       const { error } = await client.rpc('borrar_mi_cuenta');
       if (error) return friendly(error);
-      await client.auth.signOut(); user = null; ready = false; wipeLocal(); render(); return '';
+      await client.auth.signOut(); user = null; ready = false; wipeLocal(); Media.clear().catch(() => {}); render(); return '';
     }
     return { enabled, start, schedulePush, signIn, signUp, signOut, deleteAccount, resolveMigration, get user() { return user; }, get status() { return status; } };
   })();
@@ -723,6 +894,12 @@ const Logic = (() => {
         out.push(card);
       }
     }
+    if (isToday) { const pc = petTodayCard(); if (pc) out.push(pc); }
+    if (isToday) out.push(h('div', { class: 'feature-row' },
+      h('button', { type: 'button', class: 'feature-btn celu', id: 'open-celu', onclick: () => { switchTab('celu'); loadCelu(); } },
+        h('span', { class: 'fe', 'aria-hidden': 'true', text: '📱' }), h('b', { text: 'Mi tiempo en el celu' }), h('small', { text: 'Ocio vs. productivo' })),
+      h('button', { type: 'button', class: 'feature-btn foto', id: 'open-foto', onclick: () => { ui.foto = { estado: 'inicio' }; switchTab('foto'); } },
+        h('span', { class: 'fe', 'aria-hidden': 'true', text: '📸' }), h('b', { text: '¿Cómo estás hoy?' }), h('small', { text: 'Subí una selfie' }))));
     const dayBlooms = state.blooms.filter(b => b.date === d && b.kind === 'flor');
     const gw = h('div', { class: 'garden-wrap' }, gardenSVG(dayBlooms, [], 110, ui.celebrate ? ui.celebrate.bloomId : null, dayBlooms.length ? `Jardín del día con ${dayBlooms.length} flores` : 'Jardín del día, todavía sin flores'));
     if (!dayBlooms.length) gw.appendChild(h('p', { class: 'garden-empty', text: isToday ? 'Tachá algo y aparece tu primera flor del día.' : 'Este día no tiene flores.' }));
@@ -965,6 +1142,498 @@ const Logic = (() => {
       h('p', { class: 'muted', text: 'Acá nada se marchita. Si un día no hacés nada, el jardín te espera igual.' }))];
   }
 
+  // ---- Tiempo en el celu (app de Android) ----
+  const Native = (() => {
+    const cap = window.Capacitor;
+    const ok = !!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform() && typeof cap.nativePromise === 'function'
+      && (typeof cap.isPluginAvailable !== 'function' || cap.isPluginAvailable('Uso')));
+    const call = (m, o) => cap.nativePromise('Uso', m, o || {});
+    return {
+      disponible: ok,
+      async tienePermiso() { if (!ok) return false; try { const r = await call('tienePermiso'); return !!(r && r.permitido === true); } catch (e) { return false; } },
+      pedirPermiso() { if (ok) call('pedirPermiso').catch(() => showToast('No pude abrir los ajustes. Buscá "Acceso al uso" en Ajustes del celu.')); },
+      consultar(desde, hasta) { return call('consultar', { desde, hasta }); },
+    };
+  })();
+  const CATLBL = { prod: 'Productivo', ocio: 'Ocio', otro: 'Otros' };
+  const NEXT_CAT = { prod: 'ocio', ocio: 'otro', otro: 'prod' };
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent || '');
+
+  async function loadCelu() {
+    const c = ui.celu;
+    if (!Native.disponible) { c.estado = 'noapp'; render(); return; }
+    c.estado = 'cargando'; c.ejemplo = false; render();
+    if (!(await Native.tienePermiso())) { c.estado = 'sinpermiso'; render(); return; }
+    const t = today(), dias = {};
+    try {
+      for (let i = 6; i >= 0; i--) {
+        const d = L.addDays(t, -i); const [a, b] = L.dayRange(d);
+        dias[d] = L.sanitizeUso(await Native.consultar(a, Math.min(b, Date.now())));
+      }
+    } catch (e) { c.estado = /SIN_PERMISO/.test(String(e && e.message)) ? 'sinpermiso' : 'error'; render(); return; }
+    c.dias = dias; c.estado = 'listo';
+    syncScreen(true);
+  }
+  // Guarda solo totales por día (sin nombres de apps) y da la flor de ayer si ganó lo productivo
+  function syncScreen(announce) {
+    const c = ui.celu; if (c.ejemplo) return;
+    const t = today(), y = L.addDays(t, -1);
+    for (const d of Object.keys(c.dias)) {
+      const s = L.summarizeUso(c.dias[d], state.appCats);
+      const row = { date: d, ocio: Math.round(s.ocio / 60000), prod: Math.round(s.prod / 60000), otro: Math.round(s.otro / 60000) };
+      const i = state.screen.findIndex(x => x.date === d);
+      if (i >= 0) state.screen[i] = row; else state.screen.push(row);
+    }
+    state.screen.sort((a, b) => a.date < b.date ? -1 : 1);
+    if (state.screen.length > 120) state.screen = state.screen.slice(-120);
+    const src = 'celu' + y.replace(/-/g, '');
+    const had = state.blooms.some(b => b.src === src);
+    const sy = c.dias[y] ? L.summarizeUso(c.dias[y], state.appCats) : null;
+    const wins = !!(sy && sy.total >= 30 * 60000 && sy.prod > sy.ocio);
+    if (wins && !had) { state.blooms.push({ id: L.uid(), src, date: y, cat: 'facu', kind: 'flor', ex: false }); if (announce) showToast('¡Ayer ganó lo productivo! Te ganaste una flor 🌸'); }
+    if (!wins && had) removeBlooms(src);
+    commit();
+  }
+  function sampleCelu() {
+    const t = today(), base = [
+      ['com.instagram.android', 'Instagram', 70], ['com.zhiliaoapp.musically', 'TikTok', 45], ['com.whatsapp', 'WhatsApp', 50],
+      ['com.google.android.apps.classroom', 'Classroom', 40], ['com.google.android.apps.docs.editors.docs', 'Documentos', 35],
+      ['com.android.chrome', 'Chrome', 30], ['com.spotify.music', 'Spotify', 25], ['com.mercadolibre', 'Mercado Libre', 15], ['com.google.android.gm', 'Gmail', 12]];
+    const dias = {};
+    for (let i = 6; i >= 0; i--) {
+      const d = L.addDays(t, -i);
+      dias[d] = base.map(([pkg, nombre, m], j) => ({ pkg, nombre, ms: Math.round(m * (0.55 + ((i * 7 + j * 3) % 10) / 10) * 60000) }));
+    }
+    ui.celu = { estado: 'listo', modo: ui.celu.modo, dias, ejemplo: true };
+    render();
+  }
+  function donut(sum) {
+    const R = 80, C = 2 * Math.PI * R, tot = sum.total || 1;
+    const svg = s('svg', { class: 'donut', viewBox: '0 0 200 200', role: 'img', 'aria-label': `Total ${L.fmtDur(sum.total)}: productivo ${L.fmtDur(sum.prod)}, ocio ${L.fmtDur(sum.ocio)}, otros ${L.fmtDur(sum.otro)}` });
+    svg.appendChild(s('circle', { class: 'track', cx: 100, cy: 100, r: R }));
+    let off = 0;
+    for (const k of ['prod', 'ocio', 'otro']) {
+      const len = sum[k] / tot * C; if (len <= 0) continue;
+      svg.appendChild(s('circle', { class: 'seg seg-' + k, cx: 100, cy: 100, r: R, 'stroke-dasharray': `${Math.max(0, len - 2).toFixed(2)} ${C.toFixed(2)}`, 'stroke-dashoffset': (-off).toFixed(2), transform: 'rotate(-90 100 100)' }));
+      off += len;
+    }
+    svg.appendChild(s('text', { class: 'big', x: 100, y: 102, 'text-anchor': 'middle' }, L.fmtDur(sum.total)));
+    svg.appendChild(s('text', { class: 'sm', x: 100, y: 122, 'text-anchor': 'middle' }, 'en total'));
+    return svg;
+  }
+  function weekChart(dias) {
+    const dates = Object.keys(dias).sort(), W = 320, H = 160, top = 22, bot = 22, left = 6;
+    const sums = dates.map(d => L.summarizeUso(dias[d], state.appCats));
+    const maxH = Math.max(1, Math.ceil(Math.max(...sums.map(x => x.total)) / 3600000));
+    const scale = (H - top - bot) / (maxH * 3600000), bw = (W - left * 2) / dates.length;
+    const svg = s('svg', { class: 'wk-chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Uso por día de la última semana' });
+    for (let g = 0; g <= maxH; g += Math.max(1, Math.ceil(maxH / 4))) { const yy = H - bot - g * 3600000 * scale; svg.appendChild(s('line', { class: 'grid', x1: left, x2: W - left, y1: yy.toFixed(1), y2: yy.toFixed(1) })); }
+    dates.forEach((d, i) => {
+      const x = left + i * bw + bw * 0.18, w = bw * 0.64; let y = H - bot;
+      for (const k of ['prod', 'ocio', 'otro']) { const hh = sums[i][k] * scale; if (hh <= 0) continue; y -= hh; svg.appendChild(s('rect', { class: 'r-' + k, x: x.toFixed(1), y: y.toFixed(1), width: w.toFixed(1), height: hh.toFixed(1), rx: 3 })); }
+      const hrs = sums[i].total / 3600000;
+      svg.appendChild(s('text', { class: 'val', x: (x + w / 2).toFixed(1), y: Math.max(12, y - 5).toFixed(1), 'text-anchor': 'middle' }, hrs >= 1 ? hrs.toFixed(1).replace('.', ',') + 'h' : Math.round(hrs * 60) + 'm'));
+      svg.appendChild(s('text', { class: 'ax', x: (x + w / 2).toFixed(1), y: H - 6, 'text-anchor': 'middle' }, DOW[L.weekday(d)]));
+    });
+    return svg;
+  }
+  function viewCelu() {
+    const c = ui.celu, out = [];
+    out.push(h('button', { type: 'button', class: 'btn ghost small back-btn', id: 'celu-back', onclick: () => switchTab('hoy'), text: '← Volver a Hoy' }));
+    if (c.estado === 'noapp' || c.estado === 'inicio') {
+      out.push(h('section', { class: 'card' }, h('p', { class: 'eyebrow', text: 'Mi tiempo en el celu' }),
+        h('h2', { text: isIOS ? 'En iPhone todavía no se puede 🍎' : 'Esta función vive en la app de Android 📱' }),
+        h('p', { class: 'muted', text: isIOS ? 'Apple no deja que otras apps lean el tiempo de uso. Mientras tanto, podés verlo en Ajustes > Tiempo de uso.'
+          : 'Las páginas web no pueden leer el tiempo de uso del teléfono. Instalá la app de Bonita para Android y vas a ver tu tiempo real, app por app.' }),
+        h('div', null, h('button', { type: 'button', class: 'btn facu', id: 'celu-ejemplo', onclick: sampleCelu, text: '👀 Ver cómo se ve (ejemplo)' }))));
+      return out;
+    }
+    if (c.estado === 'sinpermiso') {
+      out.push(h('section', { class: 'card' }, h('p', { class: 'eyebrow', text: 'Un paso y listo' }), h('h2', { text: 'Dale permiso a Bonita para ver tu uso' }),
+        h('p', { class: 'muted', text: 'En la pantalla que se abre, buscá Bonita y activá "Permitir acceso al uso". Después volvé acá.' }),
+        h('div', { class: 'note salud' }, h('p', { text: 'Bonita ve qué apps usaste y cuánto tiempo. Nunca ve mensajes, fotos ni lo que hacés adentro. Podés quitar el permiso cuando quieras.' })),
+        h('div', null, h('button', { type: 'button', class: 'btn facu', id: 'celu-permiso', onclick: () => Native.pedirPermiso(), text: '🔓 Dar permiso' }))));
+      return out;
+    }
+    if (c.estado === 'cargando') { out.push(h('section', { class: 'card mood-card' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', { class: 'muted', text: 'Leyendo tu uso…' }))); return out; }
+    if (c.estado === 'error') {
+      out.push(h('section', { class: 'card' }, h('h2', { text: 'No pude leer tu uso' }), h('p', { class: 'muted', text: 'Probá de nuevo en un ratito.' }),
+        h('div', null, h('button', { type: 'button', class: 'btn facu', onclick: loadCelu, text: 'Reintentar' }))));
+      return out;
+    }
+    const t = today(), dates = Object.keys(c.dias).sort();
+    let apps;
+    if (c.modo === 'hoy') apps = c.dias[t] || [];
+    else { const m = new Map(); for (const d of dates) for (const a of c.dias[d]) { const p = m.get(a.pkg); m.set(a.pkg, p ? Object.assign({}, p, { ms: p.ms + a.ms }) : Object.assign({}, a)); } apps = [...m.values()]; }
+    const sum = L.summarizeUso(apps, state.appCats);
+    let msg;
+    if (sum.total < 60000) msg = 'Todavía no hay uso registrado. ¡Qué desconexión! 🌿';
+    else if (sum.prod > sum.ocio) msg = c.modo === 'hoy' ? '¡Hoy viene ganando lo productivo! Sos una crack 💪' : '¡Esta semana ganó lo productivo! 💪';
+    else if (sum.ocio > sum.prod * 2) msg = 'El ocio viene ganando por goleada 😅 Disfrutalo sin culpa… y si querés, probá un rato de foco 🎧';
+    else msg = 'El ocio va un poquito adelante. Todo bien: descansar también suma 🌸';
+    if (c.ejemplo) out.push(h('div', { class: 'note comida' }, h('p', { text: 'Esto es un ejemplo con datos inventados, para que veas cómo se ve en la app.' })));
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'celu-h' },
+      h('div', { class: 'row' }, h('div', { class: 'spacer' }, h('p', { class: 'eyebrow', text: 'Mi tiempo en el celu' }), h('h2', { id: 'celu-h', text: c.modo === 'hoy' ? 'Hoy' : 'Últimos 7 días' })),
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'Período' }, [['hoy', 'Hoy'], ['semana', '7 días']].map(([k, lb]) => h('button', { type: 'button', class: 'seg-btn', 'aria-pressed': String(c.modo === k), onclick: () => { c.modo = k; render(); }, text: lb })))),
+      h('div', { class: 'donut-wrap' }, donut(sum),
+        h('div', { class: 'legend' }, ['prod', 'ocio', 'otro'].map(k => h('div', { class: 'legend-row' }, h('span', { class: 'sw ' + k }), CATLBL[k],
+          h('span', { class: 'num', text: L.fmtDur(sum[k]) + (sum.total ? ' · ' + Math.round(sum[k] / sum.total * 100) + '%' : '') }))))),
+      h('div', { class: 'note facu' }, h('p', { text: msg }))));
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'wk-celu-h' }, h('p', { class: 'eyebrow', text: 'Semana' }), h('h2', { id: 'wk-celu-h', text: 'Día por día' }), weekChart(c.dias),
+      h('div', { class: 'row' }, ['prod', 'ocio', 'otro'].map(k => h('span', { class: 'legend-row' }, h('span', { class: 'sw ' + k }), CATLBL[k])))));
+    const maxMs = Math.max(1, ...sum.apps.map(a => a.ms));
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'apps-h' }, h('p', { class: 'eyebrow', text: 'App por app' }), h('h2', { id: 'apps-h', text: 'Dónde se fue el tiempo' }),
+      h('p', { class: 'small-note', text: 'Tocá la etiqueta de color para cambiar si una app es productiva, de ocio u otra.' }),
+      sum.apps.length ? h('div', { class: 'stack', style: null }, sum.apps.slice(0, 15).map(a => h('div', { class: 'app-row' },
+        h('span', { class: 'nm', text: a.nombre + (L.isBrowser(a.pkg) ? ' 🌐' : '') }),
+        h('button', { type: 'button', class: 'cat-pill ' + a.cat, 'aria-label': `${a.nombre}: ${CATLBL[a.cat]}. Tocá para cambiar`, onclick: () => {
+          const nx = NEXT_CAT[a.cat]; state.appCats[a.pkg] = nx; if (c.ejemplo) { save(); render(); } else syncScreen(false);
+          showToast(`${a.nombre} ahora cuenta como ${CATLBL[nx]}`);
+        }, text: CATLBL[a.cat] }),
+        h('span', { class: 'small-note', text: L.fmtDur(a.ms) }), h('span'),
+        bar(a.ms / maxMs * 100, a.cat)))) : h('p', { class: 'empty', text: 'Sin uso registrado en este período.' }),
+      sum.apps.some(a => L.isBrowser(a.pkg)) ? h('p', { class: 'small-note', text: '🌐 El navegador cuenta como una sola app: Android no deja ver qué páginas se visitaron.' }) : null));
+    out.push(h('p', { class: 'small-note', text: '🔒 El detalle por app queda solo en este celu. Si tenés cuenta, a la nube suben únicamente los totales por día.' }));
+    return out;
+  }
+
+  // ---- Mi compañero: recuerdos guardados solo en este dispositivo (IndexedDB) ----
+  const Media = (() => {
+    const DBN = 'bonita-recuerdos', ST = 'media';
+    let dbp = null;
+    function db() {
+      if (dbp) return dbp;
+      dbp = new Promise((res, rej) => {
+        let r; try { r = indexedDB.open(DBN, 1); } catch (e) { rej(e); return; }
+        r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(ST)) r.result.createObjectStore(ST, { keyPath: 'id' }); };
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error('bloqueada'));
+      }).catch(e => { dbp = null; throw e; });
+      return dbp;
+    }
+    function run(mode, fn) {
+      return db().then(d => new Promise((res, rej) => {
+        const t = d.transaction(ST, mode), st = t.objectStore(ST); let out;
+        fn(st, v => { out = v; });
+        t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('abortada'));
+      }));
+    }
+    const owner = () => (Cloud.user && Cloud.user.id) || 'local';
+    async function ensureOwner() { // los recuerdos de otra cuenta nunca se muestran: se borran
+      const mo = lsGet(MEDIA_OWNER_KEY);
+      if (mo && mo !== owner()) await run('readwrite', st => st.clear());
+      lsSet(MEDIA_OWNER_KEY, owner());
+    }
+    return {
+      async list() {
+        await ensureOwner();
+        return run('readonly', (st, set) => { const r = st.getAll(); r.onsuccess = () => set((r.result || []).filter(x => x && typeof x.id === 'string' && (x.kind === 'foto' || x.kind === 'video') && x.blob instanceof Blob).sort((a, b) => a.created - b.created)); });
+      },
+      async add(kind, blob) { await ensureOwner(); const item = { id: L.uid(), kind, blob, created: Date.now() }; await run('readwrite', st => st.put(item)); return item; },
+      remove: id => run('readwrite', st => st.delete(id)),
+      clear: () => run('readwrite', st => st.clear()),
+    };
+  })();
+  const MAX_FOTOS = 20, MAX_VIDEOS = 5, MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+  const mediaViews = new Map(); // id -> { el, url }
+  function releaseMediaViews() { for (const v of mediaViews.values()) if (v.url) URL.revokeObjectURL(v.url); mediaViews.clear(); }
+
+  // Dibujo del compañero (colores validados como #rrggbb)
+  function petSVG(pet, extra) {
+    const c = pet.colors, sp = pet.species, rec = pet.status === 'recuerdo';
+    const svg = s('svg', { class: 'pet-svg ' + (rec ? 'recuerdo ' : '') + (extra || ''), viewBox: '0 0 120 120', 'aria-hidden': 'true' });
+    if (rec) [['arc1', 50], ['arc2', 44], ['arc3', 38]].forEach(([k, r]) => svg.appendChild(s('path', { class: 'pet-arc ' + k, d: `M${60 - r} 70 A${r} ${r} 0 0 1 ${60 + r} 70` })));
+    svg.appendChild(s('ellipse', { class: 'pet-shadow', cx: 60, cy: 110, rx: 30, ry: 5 }));
+    const body = s('g', { class: 'pet-body' });
+    if (sp === 'perro') body.appendChild(s('path', { class: 'pet-tail', d: 'M86 88 q16 -6 14 -22', stroke: c.second, 'stroke-width': 7, fill: 'none', 'stroke-linecap': 'round' }));
+    if (sp === 'gato') body.appendChild(s('path', { class: 'pet-tail', d: 'M86 94 q24 -4 16 -32', stroke: c.main, 'stroke-width': 6, fill: 'none', 'stroke-linecap': 'round' }));
+    if (sp === 'conejo') body.appendChild(s('circle', { class: 'pet-tail pet-light', cx: 89, cy: 96, r: 7 }));
+    body.appendChild(s('ellipse', { cx: 60, cy: 90, rx: 28, ry: 19, fill: c.main }));
+    body.appendChild(s('ellipse', { class: 'pet-light', cx: 60, cy: 95, rx: 14, ry: 10 }));
+    body.appendChild(s('ellipse', { cx: 48, cy: 107, rx: 7, ry: 4.5, fill: c.second }));
+    body.appendChild(s('ellipse', { cx: 72, cy: 107, rx: 7, ry: 4.5, fill: c.second }));
+    if (sp === 'perro') {
+      body.appendChild(s('ellipse', { cx: 37, cy: 50, rx: 8, ry: 15, fill: c.second, transform: 'rotate(22 37 50)' }));
+      body.appendChild(s('ellipse', { cx: 83, cy: 50, rx: 8, ry: 15, fill: c.second, transform: 'rotate(-22 83 50)' }));
+    } else if (sp === 'gato') {
+      body.appendChild(s('path', { d: 'M39 46 L42 22 L58 36 Z', fill: c.main }));
+      body.appendChild(s('path', { d: 'M81 46 L78 22 L62 36 Z', fill: c.main }));
+      body.appendChild(s('path', { class: 'pet-cheek', d: 'M43 40 L44 29 L52 36 Z' }));
+      body.appendChild(s('path', { class: 'pet-cheek', d: 'M77 40 L76 29 L68 36 Z' }));
+    } else {
+      body.appendChild(s('ellipse', { cx: 50, cy: 22, rx: 6.5, ry: 19, fill: c.main, transform: 'rotate(-8 50 22)' }));
+      body.appendChild(s('ellipse', { cx: 70, cy: 22, rx: 6.5, ry: 19, fill: c.main, transform: 'rotate(8 70 22)' }));
+      body.appendChild(s('ellipse', { class: 'pet-cheek', cx: 50, cy: 23, rx: 3, ry: 13, transform: 'rotate(-8 50 23)' }));
+      body.appendChild(s('ellipse', { class: 'pet-cheek', cx: 70, cy: 23, rx: 3, ry: 13, transform: 'rotate(8 70 23)' }));
+    }
+    body.appendChild(s('circle', { cx: 60, cy: 56, r: 24, fill: c.main }));
+    if (sp === 'perro') body.appendChild(s('ellipse', { cx: 60, cy: 46, rx: 9, ry: 6, fill: c.second, opacity: .55 }));
+    body.appendChild(s('ellipse', { class: 'pet-light', cx: 60, cy: 66, rx: sp === 'perro' ? 11 : 8.5, ry: sp === 'perro' ? 8 : 6.5 }));
+    body.appendChild(s('ellipse', { class: sp === 'perro' ? 'pet-ink' : 'pet-cheek', cx: 60, cy: 62.5, rx: sp === 'perro' ? 4 : 2.6, ry: sp === 'perro' ? 3 : 2 }));
+    body.appendChild(s('circle', { class: 'pet-eye pet-ink', cx: 51, cy: 53, r: 3.3 }));
+    body.appendChild(s('circle', { class: 'pet-eye pet-ink', cx: 69, cy: 53, r: 3.3 }));
+    body.appendChild(s('circle', { class: 'pet-light', cx: 52.2, cy: 51.8, r: 1 }));
+    body.appendChild(s('circle', { class: 'pet-light', cx: 70.2, cy: 51.8, r: 1 }));
+    body.appendChild(s('circle', { class: 'pet-cheek', cx: 45, cy: 62, r: 3.6 }));
+    body.appendChild(s('circle', { class: 'pet-cheek', cx: 75, cy: 62, r: 3.6 }));
+    body.appendChild(s('path', { class: 'pet-line', d: 'M55.5 69 q4.5 4 9 0' }));
+    if (sp === 'gato') ['M40 63 L28 61', 'M40 66 L28 68', 'M80 63 L92 61', 'M80 66 L92 68'].forEach(d => body.appendChild(s('path', { class: 'pet-line', d, 'stroke-width': 1.3 })));
+    svg.appendChild(body);
+    return svg;
+  }
+  function petButton(pet, big) {
+    const svg = petSVG(pet);
+    const btn = h('button', { type: 'button', class: 'pet-btn', 'aria-label': `Hacerle un mimo a ${pet.name}`, onclick: () => {
+      ui.petTapN++; const txt = L.petTapReaction(pet, ui.petTapN);
+      svg.classList.remove('jump'); void svg.getBoundingClientRect(); svg.classList.add('jump');
+      const old = btn.querySelector('.pet-tapmsg'); if (old) old.remove();
+      btn.appendChild(h('span', { class: 'pet-tapmsg', 'aria-live': 'polite', text: txt }));
+    } }, svg);
+    return btn;
+  }
+  function petTodayCard() {
+    const pet = state.pet, t = today();
+    if (pet && !pet.hidden) {
+      return h('section', { class: 'card pet-card', 'aria-label': `Tu compañero ${pet.name}` }, petButton(pet),
+        h('div', { class: 'stack', style: null }, h('p', { class: 'pet-name', text: pet.name + (pet.status === 'recuerdo' ? ' 🌈' : ' 🐾') }),
+          h('p', { class: 'pet-say', text: L.petDailyMessage(pet, t) }),
+          h('div', null, h('button', { type: 'button', class: 'btn small comida', id: 'open-compa', onclick: openCompa, text: L.isPetAnniversary(pet, t) ? '💛 Ver sus recuerdos' : 'Recuerdos y ajustes' }))));
+    }
+    if (!pet && !state.petInviteHidden) {
+      return h('section', { class: 'card', 'aria-labelledby': 'pet-inv-h' }, h('p', { class: 'eyebrow', text: 'Nuevo' }),
+        h('h2', { id: 'pet-inv-h', text: '🐾 Sumá a tu compañero' }),
+        h('p', { class: 'muted', text: '¿Tenés o tuviste una mascota que amás? Puede acompañarte acá todos los días, con sus colores y sus recuerdos.' }),
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn comida', id: 'pet-invite-yes', onclick: openCompa, text: 'Sumarlo' }),
+          h('button', { type: 'button', class: 'btn ghost small', onclick: () => { state.petInviteHidden = true; commit(); }, text: 'Ahora no' })));
+    }
+    return null;
+  }
+  function openCompa() {
+    ui.compa = { editing: !state.pet, form: state.pet ? null : newPetForm(), media: null, confirm: null, busy: false };
+    switchTab('compa'); loadMedia();
+  }
+  function newPetForm(p) {
+    p = p || {};
+    return { name: p.name || '', species: p.species || 'perro', status: p.status || 'conmigo', voice: p.voice || 'acompana',
+      anniversary: p.anniversary || '', colors: Object.assign({ main: '#c8a070', second: '#8c704e' }, p.colors || {}), photo: null };
+  }
+  async function loadMedia() {
+    try { ui.compa.media = await Media.list(); } catch (e) { ui.compa.media = 'error'; }
+    if (ui.tab === 'compa') render();
+  }
+  async function imageFromFile(file) {
+    try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { return readAsImage(file); }
+  }
+  async function processPetPhoto(file) {
+    if (!file || !/^image\//.test(file.type || '') || file.size > 25 * 1024 * 1024) throw new Error('foto');
+    const img = await imageFromFile(file);
+    const w0 = img.width, h0 = img.height; if (!(w0 > 0 && h0 > 0)) throw new Error('foto');
+    const sm = document.createElement('canvas'); sm.width = 48; sm.height = 48;
+    const sx = w0 * 0.25, sy = h0 * 0.25; // zona central: suele ser la mascota
+    sm.getContext('2d').drawImage(img, sx, sy, w0 * 0.5, h0 * 0.5, 0, 0, 48, 48);
+    const colors = L.petColorsFromPixels(sm.getContext('2d').getImageData(0, 0, 48, 48).data);
+    const k = Math.min(1, 1000 / Math.max(w0, h0));
+    const cv = document.createElement('canvas'); cv.width = Math.round(w0 * k); cv.height = Math.round(h0 * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    if (typeof img.close === 'function') img.close();
+    const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.85));
+    if (!blob) throw new Error('foto');
+    return { colors, blob };
+  }
+  function mediaThumb(item) {
+    let v = mediaViews.get(item.id);
+    if (!v) {
+      if (item.kind === 'video') {
+        const el = document.createElement('video');
+        el.controls = true; el.playsInline = true; el.preload = 'metadata';
+        const url = URL.createObjectURL(item.blob); el.src = url; v = { el, url };
+      } else {
+        const el = document.createElement('canvas'); el.setAttribute('role', 'img'); el.setAttribute('aria-label', 'Recuerdo');
+        v = { el, url: null };
+        createImageBitmap(item.blob).then(bm => { el.width = bm.width; el.height = bm.height; el.getContext('2d').drawImage(bm, 0, 0); bm.close(); }).catch(() => {});
+      }
+      mediaViews.set(item.id, v);
+    }
+    return v.el;
+  }
+  async function addMedia(file, kind) {
+    const c = ui.compa, list = Array.isArray(c.media) ? c.media : [];
+    try {
+      if (kind === 'foto') {
+        if (list.filter(x => x.kind === 'foto').length >= MAX_FOTOS) { showToast(`Hasta ${MAX_FOTOS} fotos. Quitá alguna para sumar otra.`); return; }
+        const r = await processPetPhoto(file); await Media.add('foto', r.blob);
+      } else {
+        if (!file || !/^video\/(mp4|webm|quicktime|3gpp)$/.test(file.type || '')) { showToast('Ese archivo no es un video (MP4 o WebM).'); return; }
+        if (file.size > MAX_VIDEO_BYTES) { showToast('El video pesa más de 50 MB. Probá con uno más corto.'); return; }
+        if (list.filter(x => x.kind === 'video').length >= MAX_VIDEOS) { showToast(`Hasta ${MAX_VIDEOS} videos. Quitá alguno para sumar otro.`); return; }
+        await Media.add('video', file.slice(0, file.size, file.type));
+      }
+      showToast(kind === 'foto' ? 'Foto guardada en tus recuerdos 💛' : 'Video guardado en tus recuerdos 💛');
+    } catch (e) { showToast(kind === 'foto' ? 'No pude abrir esa foto. Probá con otra (JPG o PNG).' : 'No pude guardar el video en este celu.'); }
+    await loadMedia();
+  }
+  function filePick(id, accept, label, cls, onFile) {
+    const input = h('input', { type: 'file', id, accept, class: 'sr-only', onchange: e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) onFile(f); } });
+    const lab = h('label', { class: 'btn ' + cls, for: id, tabindex: 0, role: 'button', onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } } }, label);
+    return [input, lab];
+  }
+  function viewCompa() {
+    const c = ui.compa, pet = state.pet, out = [];
+    out.push(h('button', { type: 'button', class: 'btn ghost small back-btn', id: 'compa-back', onclick: () => switchTab('hoy'), text: '← Volver a Hoy' }));
+    if (c.editing || !pet) {
+      const f = c.form || (c.form = newPetForm(pet));
+      const prevPet = L.sanitizePet(Object.assign({}, f, { name: f.name || 'Tu compañero' }));
+      const name = h('input', { class: 'field', id: 'pet-name', type: 'text', maxlength: 20, placeholder: 'Ej.: Toby, Mía, Luna', autocomplete: 'off', value: f.name,
+        oninput: e => { f.name = e.target.value; } });
+      const seg = (key, opts) => h('div', { class: 'seg', role: 'group' }, opts.map(([v, lb]) => h('button', { type: 'button', class: 'seg-btn comida', 'aria-pressed': String(f[key] === v), onclick: () => { f[key] = v; render(); }, text: lb })));
+      const color = (key, lb) => h('label', null, h('input', { type: 'color', id: 'pet-color-' + key, value: f.colors[key], 'aria-label': lb, onchange: e => { if (/^#[0-9a-f]{6}$/i.test(e.target.value)) { f.colors[key] = e.target.value.toLowerCase(); render(); } } }), lb);
+      out.push(h('section', { class: 'card pet-card big' }, petSVG(prevPet), h('p', { class: 'small-note', text: 'Así se va a ver. Si subís su foto, tomo sus colores.' })));
+      out.push(h('form', { class: 'card add-form', autocomplete: 'off', onsubmit: async e => {
+        e.preventDefault();
+        if (c.busy) return;
+        const p = L.sanitizePet(f);
+        if (!p) { showToast('Poné su nombre 💛'); const el = document.getElementById('pet-name'); if (el) el.focus(); return; }
+        p.hidden = !!(pet && pet.hidden);
+        if (p.status !== 'recuerdo') p.anniversary = '';
+        state.pet = p; state.petInviteHidden = true;
+        c.busy = true;
+        if (f.photo) { try { await Media.add('foto', f.photo); } catch (err) { /* sin recuerdos locales */ } }
+        c.busy = false; c.editing = false; c.form = null; commit(); loadMedia();
+        showToast(p.status === 'recuerdo' ? `${p.name} ya está con vos en Bonita 🌈` : `¡${p.name} se sumó a Bonita! 🐾`);
+      } },
+        h('p', { class: 'eyebrow', text: 'Mi compañero' }), h('h2', { text: pet ? 'Editar' : 'Contame de tu mascota' }),
+        h('label', { class: 'lbl', for: 'pet-name', text: '¿Cómo se llama?' }), name,
+        h('span', { class: 'lbl', text: '¿Qué es?' }), seg('species', [['perro', '🐶 Perro'], ['gato', '🐱 Gato'], ['conejo', '🐰 Conejo']]),
+        h('span', { class: 'lbl', text: '¿Está con vos?' }), seg('status', [['conmigo', 'Está conmigo 🐾'], ['recuerdo', 'Ya no está 🌈']]),
+        f.status === 'recuerdo' ? h('div', { class: 'note facu' }, h('p', { text: 'Lo que compartieron sigue con vos 💛 Su espacio en Bonita es tranquilo: sin avisos ni presiones, y lo podés ocultar cuando quieras.' })) : null,
+        h('span', { class: 'lbl', text: '¿Cómo querés que te acompañe?' }),
+        seg('voice', [['acompana', 'Que me acompañe'], ['habla', 'Que me hable']]),
+        h('p', { class: 'small-note', text: f.voice === 'habla' ? 'Sus mensajes van a estar escritos como si te hablara.' : 'Bonita te va a contar que te acompaña, sin hablar por él o ella.' }),
+        f.status === 'recuerdo' ? h('label', { class: 'lbl', for: 'pet-anniv', text: 'Fecha para recordarlo (opcional)' }) : null,
+        f.status === 'recuerdo' ? h('input', { class: 'field', id: 'pet-anniv', type: 'date', value: f.anniversary, max: today(), onchange: e => { f.anniversary = L.isDateStr(e.target.value) ? e.target.value : ''; } }) : null,
+        h('span', { class: 'lbl', text: 'Su foto (opcional)' }),
+        h('div', { class: 'row' }, ...filePick('pet-photo', 'image/*', f.photo ? '📸 Cambiar foto' : '📸 Subir su foto', 'ghost small', async file => {
+          try { const r = await processPetPhoto(file); f.colors = r.colors; f.photo = r.blob; render(); showToast('¡Listo! Tomé sus colores 🎨'); }
+          catch (err) { showToast('No pude abrir esa foto. Probá con otra (JPG o PNG).'); }
+        }), f.photo ? h('span', { class: 'small-note', text: '✓ Foto lista' }) : null),
+        h('div', { class: 'color-row' }, color('main', 'Color principal'), color('second', 'Orejas y patitas')),
+        h('p', { class: 'small-note', text: '🔒 Sus fotos y videos quedan solo en este celu: no se suben a la nube.' }),
+        h('div', { class: 'row' }, h('button', { class: 'btn comida', type: 'submit', id: 'pet-save', text: pet ? 'Guardar' : '🐾 Listo' }),
+          pet ? h('button', { class: 'btn ghost small', type: 'button', onclick: () => { c.editing = false; c.form = null; render(); }, text: 'Cancelar' }) : null)));
+      return out;
+    }
+    const t = today();
+    out.push(h('section', { class: 'card pet-card big', 'aria-label': pet.name }, petButton(pet, true),
+      h('p', { class: 'pet-name', text: pet.name + (pet.status === 'recuerdo' ? ' 🌈' : ' 🐾') }), h('p', { class: 'pet-say', text: L.petDailyMessage(pet, t) }),
+      h('p', { class: 'small-note', text: 'Tocalo para hacerle un mimo.' })));
+    const media = c.media;
+    const items = Array.isArray(media) ? media : [];
+    const grid = items.length ? h('div', { class: 'media-grid' }, items.map(it => h('div', { class: 'media-item' }, mediaThumb(it),
+      c.confirm === it.id ? h('button', { type: 'button', class: 'tiny-btn', onclick: async () => { const v = mediaViews.get(it.id); if (v && v.url) URL.revokeObjectURL(v.url); mediaViews.delete(it.id); c.confirm = null; try { await Media.remove(it.id); } catch (e) { /* nada */ } loadMedia(); }, text: '¿Quitar? Sí' })
+        : h('button', { type: 'button', class: 'tiny-btn', 'aria-label': 'Quitar recuerdo', onclick: () => { c.confirm = it.id; render(); }, text: 'Quitar' }))))
+      : h('p', { class: 'empty', text: media === 'error' ? 'Este navegador no deja guardar recuerdos.' : media === null ? 'Cargando recuerdos…' : 'Sumá fotos o videos para tenerlos siempre a mano.' });
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'rec-h' }, h('p', { class: 'eyebrow', text: 'Recuerdos' }), h('h2', { id: 'rec-h', text: `Momentos con ${pet.name}` }), grid,
+      h('div', { class: 'row' }, ...filePick('rec-foto', 'image/*', '📸 Sumar foto', 'comida', f => addMedia(f, 'foto')), ...filePick('rec-video', 'video/*', '🎬 Sumar video', 'facu', f => addMedia(f, 'video'))),
+      h('p', { class: 'small-note', text: '🔒 Quedan solo en este celu. Si cambiás de teléfono no se pasan solos.' })));
+    out.push(h('section', { class: 'card' }, h('p', { class: 'eyebrow', text: 'Ajustes' }),
+      h('div', { class: 'row' },
+        h('button', { type: 'button', class: 'btn ghost small', id: 'pet-edit', onclick: () => { c.editing = true; c.form = newPetForm(pet); render(); }, text: '✏️ Editar' }),
+        h('button', { type: 'button', class: 'btn ghost small', id: 'pet-hide', onclick: () => { pet.hidden = !pet.hidden; commit(); showToast(pet.hidden ? `${pet.name} queda guardado. Volvés cuando quieras desde Ajustes.` : `${pet.name} vuelve a Hoy 🐾`); }, text: pet.hidden ? '👀 Mostrar en Hoy' : '🙈 Ocultar por ahora' })),
+      c.confirm === '__pet' ? h('div', { class: 'note ocio' }, h('p', { text: `Se borra ${pet.name} de Bonita, con todas sus fotos y videos de este celu. No se puede deshacer.` }),
+        h('button', { type: 'button', class: 'btn ocio small', id: 'pet-del-yes', onclick: async () => { releaseMediaViews(); try { await Media.clear(); } catch (e) { /* nada */ } state.pet = null; c.confirm = null; commit(); switchTab('hoy'); }, text: 'Sí, borrar' }),
+        h('button', { type: 'button', class: 'btn ghost small', onclick: () => { c.confirm = null; render(); }, text: 'Cancelar' }))
+        : h('button', { type: 'button', class: 'tiny-btn', id: 'pet-del', onclick: () => { c.confirm = '__pet'; render(); }, text: 'Borrar compañero' })));
+    return out;
+  }
+
+  // ---- ¿Cómo estás hoy? (la foto se analiza en el celu y no se guarda) ----
+  let photoCanvas = null;
+  const Face = (() => {
+    let p = null;
+    const cfg = () => { const c = window.BONITA_FACE; return { script: (c && typeof c.script === 'string') ? c.script : 'face-api-1.7.14.js', models: (c && typeof c.models === 'string') ? c.models : '.' }; };
+    function load() {
+      if (p) return p;
+      p = new Promise((res, rej) => {
+        if (window.faceapi) { res(); return; }
+        const sc = document.createElement('script'); sc.src = cfg().script; sc.async = true;
+        sc.onload = () => res(); sc.onerror = () => rej(new Error('script'));
+        document.head.appendChild(sc);
+      }).then(async () => {
+        const fa = window.faceapi; if (!fa || !fa.nets) throw new Error('faceapi');
+        await fa.nets.tinyFaceDetector.loadFromUri(cfg().models);
+        await fa.nets.faceExpressionNet.loadFromUri(cfg().models);
+      }).catch(e => { p = null; throw e; });
+      return p;
+    }
+    return { load };
+  })();
+  function readAsImage(file) {
+    return new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onerror = () => rej(new Error('leer'));
+      fr.onload = () => { const img = new Image(); img.onload = () => res(img); img.onerror = () => rej(new Error('imagen')); img.src = String(fr.result); };
+      fr.readAsDataURL(file);
+    });
+  }
+  async function onPhoto(file) {
+    if (!file) return;
+    const fail = msg => { ui.foto = { estado: 'error', error: msg }; photoCanvas = null; render(); };
+    if (!/^image\//.test(file.type || '')) { fail('Ese archivo no es una foto. Probá con una imagen JPG o PNG.'); return; }
+    if (file.size > 25 * 1024 * 1024) { fail('La foto es muy pesada (más de 25 MB). Probá con otra.'); return; }
+    ui.foto = { estado: 'cargando' }; render();
+    let src;
+    try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch (e) { try { src = await readAsImage(file); } catch (e2) { fail('No pude abrir la foto. Probá con otra (JPG o PNG).'); return; } }
+    const w0 = src.width, h0 = src.height;
+    if (!(w0 > 0 && h0 > 0)) { fail('No pude abrir la foto. Probá con otra (JPG o PNG).'); return; }
+    const k = Math.min(1, 720 / Math.max(w0, h0));
+    const cv = document.createElement('canvas'); cv.width = Math.round(w0 * k); cv.height = Math.round(h0 * k);
+    cv.setAttribute('aria-label', 'Tu foto'); cv.setAttribute('role', 'img');
+    cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
+    if (typeof src.close === 'function') src.close();
+    photoCanvas = cv; render();
+    try { await Face.load(); } catch (e) { fail('No se pudo cargar el lector de ánimo. Revisá tu conexión y probá de nuevo.'); return; }
+    let expr = null, caras = 0;
+    try {
+      const fa = window.faceapi;
+      const dets = await fa.detectAllFaces(cv, new fa.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.45 })).withFaceExpressions();
+      caras = Array.isArray(dets) ? dets.length : 0;
+      let best = null, area = 0;
+      for (const d of dets || []) { const b = d && d.detection && d.detection.box; const a = b ? b.width * b.height : 0; if (a > area) { area = a; best = d; } }
+      expr = best ? best.expressions : null;
+    } catch (e) { expr = null; }
+    if (ui.tab !== 'foto' || photoCanvas !== cv) return; // la usuaria se fue de la pantalla
+    const md = L.moodFromExpressions(expr), msg = L.pickMoodMessage(md.mood, ui.moodRecent);
+    ui.moodRecent = ui.moodRecent.concat(msg.id).slice(-8);
+    ui.foto = { estado: 'listo', mood: md.mood, msg: msg.text, caras };
+    render();
+  }
+  function viewFoto() {
+    const f = ui.foto, out = [];
+    out.push(h('button', { type: 'button', class: 'btn ghost small back-btn', id: 'foto-back', onclick: () => switchTab('hoy'), text: '← Volver a Hoy' }));
+    const input = h('input', { type: 'file', id: 'foto-input', accept: 'image/*', class: 'sr-only', onchange: e => { const fl = e.target.files && e.target.files[0]; e.target.value = ''; onPhoto(fl); } });
+    const pick = (txt, cls) => h('label', { class: 'btn ' + cls, for: 'foto-input', tabindex: 0, role: 'button',
+      onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } } }, txt);
+    if (f.estado === 'inicio' || f.estado === 'error') {
+      out.push(h('section', { class: 'card' }, h('p', { class: 'eyebrow', text: 'Tu ánimo' }), h('h2', { text: '¿Cómo estás hoy? 📸' }),
+        h('p', { class: 'muted', text: 'Subí una selfie y te digo algo lindo según cómo te vea.' }),
+        f.estado === 'error' ? h('p', { class: 'err', role: 'alert', text: f.error }) : null,
+        h('div', { class: 'row' }, input, pick('📸 Elegir o sacar foto', 'ocio')),
+        h('div', { class: 'note salud' }, h('p', { text: '🔒 La foto se mira acá, en tu celu. No se sube a ningún lado y no se guarda.' }))));
+      return out;
+    }
+    if (photoCanvas) out.push(h('div', { class: 'photo-frame' }, photoCanvas));
+    if (f.estado === 'cargando') { out.push(h('section', { class: 'card mood-card' }, h('div', { class: 'spinner', 'aria-hidden': 'true' }), h('p', { class: 'muted', text: 'Mirando tu foto…' }))); return out; }
+    const info = L.MOODS[f.mood] || L.MOODS.sincara, bajon = ['triste', 'preocupada', 'enojada', 'molesta'].includes(f.mood);
+    out.push(h('section', { class: 'card mood-card', 'aria-live': 'polite' }, h('div', { class: 'mood-emoji', 'aria-hidden': 'true', text: info.emoji }),
+      h('p', { class: 'eyebrow', text: info.titulo + (f.caras > 1 ? ' (miré la cara más grande)' : '') }),
+      h('p', { class: 'mood-msg', text: f.msg }),
+      bajon ? h('p', { class: 'muted', text: 'Si te sentís así muy seguido, hablarlo con alguien de confianza ayuda un montón 💛' }) : null,
+      h('div', { class: 'row', style: null }, input, pick('📸 Otra foto', 'ocio'),
+        bajon ? h('button', { type: 'button', class: 'btn salud', onclick: () => { addTask('Un rato para mí: 20 minutos', today(), 'ocio', 'liviana', ''); showToast('Listo: te agendé un rato para vos 💛'); }, text: '+ Un rato para mí' }) : null),
+      h('p', { class: 'small-note', text: 'Es una lectura automática y puede equivocarse. Vos sabés mejor que nadie cómo estás.' })));
+    return out;
+  }
+
   // ---- Capas ----
   let overlayRoot = null;
   function renderOverlays() {
@@ -991,7 +1660,8 @@ const Logic = (() => {
     const close = () => { ui.celebrate = null; renderOverlays(); };
     const btn = h('button', { class: 'btn ' + c.cat, type: 'button', id: 'celebrate-ok', onclick: close, text: '¡Gracias! 💖' });
     const box = h('div', { class: 'celebrate', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cel-h' }, big,
-      h('h2', { id: 'cel-h', text: c.phrase }), h('p', { text: c.kind === 'meta' ? '+1 paso hacia tu sueño 🌳' : '+1 flor de ' + CAT_LABEL[c.cat] }), btn);
+      h('h2', { id: 'cel-h', text: c.phrase }), h('p', { text: c.kind === 'meta' ? '+1 paso hacia tu sueño 🌳' : '+1 flor de ' + CAT_LABEL[c.cat] }),
+      state.pet && !state.pet.hidden ? h('p', { class: 'pet-say', text: state.pet.status === 'recuerdo' ? `${state.pet.name} te acompaña 💛` : `${state.pet.name} festeja con vos 🐾` }) : null, btn);
     const colors = ['--ocio', '--facu', '--salud', '--comida', '--empleo'];
     for (let i = 0; i < 18; i++) {
       const p = h('span', { class: 'petal-fx', 'aria-hidden': 'true' });
@@ -1073,27 +1743,40 @@ const Logic = (() => {
         h('div', { class: 'grid2' }, h('label', { class: 'lbl', for: 'p-age' }, 'Edad', age), h('label', { class: 'lbl', for: 'p-height' }, 'Altura (cm)', height), h('label', { class: 'lbl', for: 'p-weight' }, 'Peso (kg)', weight)),
         h('label', { class: 'lbl', for: 'p-act', text: 'Actividad diaria' }), level,
         h('div', null, h('button', { class: 'btn salud', type: 'submit', text: 'Guardar' }))),
+      h('div', { class: 'row' }, h('span', { class: 'spacer', text: state.pet ? `Mi compañero: ${state.pet.name}` + (state.pet.hidden ? ' (oculto)' : '') : 'Mi compañero' }),
+        h('button', { type: 'button', class: 'seg-btn comida', id: 'open-compa-settings', onclick: () => { ui.settings = false; renderOverlays(); openCompa(); }, text: state.pet ? 'Ver' : 'Sumar' })),
       h('div', { class: 'row' }, h('span', { class: 'spacer', text: 'Sonido al cumplir algo' }),
         h('button', { type: 'button', class: 'seg-btn salud', id: 'sound-toggle', 'aria-pressed': String(state.sound), onclick: () => { state.sound = !state.sound; save(); renderOverlays(); }, text: state.sound ? 'Activado' : 'Apagado' })),
       h('div', { class: 'row' }, h('span', { class: 'spacer', text: 'Mostrar calorías en números' }),
         h('button', { type: 'button', class: 'seg-btn comida', id: 'numbers-toggle', 'aria-pressed': String(state.showNumbers), onclick: () => { state.showNumbers = !state.showNumbers; commit(); }, text: state.showNumbers ? 'Sí' : 'No, solo barras' })),
       confirming === '__all' ?
         h('div', { class: 'note ocio' }, h('p', { text: 'Se borran todas tus tareas, sueños, comidas y flores. No se puede deshacer.' }),
-          h('button', { class: 'btn ocio small', type: 'button', id: 'wipe-yes', onclick: () => { const keepName = state.name; state = L.sanitizeState({ name: keepName }); ui.confirm = null; commit(); close(); showToast('Listo, empezaste de cero. 🌱'); }, text: 'Sí, borrar todo' }),
+          h('button', { class: 'btn ocio small', type: 'button', id: 'wipe-yes', onclick: () => { const keepName = state.name; state = L.sanitizeState({ name: keepName }); Media.clear().catch(() => {}); ui.compa.media = null; ui.confirm = null; commit(); close(); showToast('Listo, empezaste de cero. 🌱'); }, text: 'Sí, borrar todo' }),
           h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ui.confirm = null; renderOverlays(); }, text: 'Cancelar' })) :
         h('button', { type: 'button', class: 'btn ghost small', id: 'wipe', onclick: () => { ui.confirm = '__all'; renderOverlays(); }, text: 'Borrar todos mis datos' }));
     return layer(sheet, close);
   }
 
   // ---- Render ----
-  function switchTab(tab) { ui.tab = tab; ui.confirm = null; ui.toast = null; render(); window.scrollTo(0, 0); }
+  function switchTab(tab) {
+    if (ui.tab === 'foto' && tab !== 'foto') { photoCanvas = null; ui.foto = { estado: 'inicio' }; } // la foto no queda en memoria
+    if (ui.tab === 'compa' && tab !== 'compa') releaseMediaViews();
+    ui.tab = tab; ui.confirm = null; ui.toast = null; render(); window.scrollTo(0, 0);
+  }
   function render() {
     const hr = new Date().getHours();
     const saludo = hr < 12 ? 'Buen día' : hr < 20 ? 'Buenas tardes' : 'Buenas noches';
-    document.getElementById('greet').textContent = state.name ? `${saludo}, ${state.name} 🌸` : `${saludo}, bonita 🌸`;
+    document.getElementById('greet').textContent = state.name ? `${saludo}, ${state.name}` : `${saludo}`;
+    const tt = today(), tdy = state.tasks.filter(x => x.date === tt), hechas = tdy.filter(x => x.done).length;
+    const flores = state.blooms.filter(b => b.date === tt).length, en = todayEnergy();
+    const chips = [
+      h('span', { class: 'hero-chip', text: tdy.length ? `✓ ${hechas}/${tdy.length} hechas` : '✓ Día libre' }),
+      h('span', { class: 'hero-chip', text: `🌸 ${flores} ${flores === 1 ? 'flor' : 'flores'}` })];
+    if (en) chips.push(h('span', { class: 'hero-chip', text: { alta: '⚡ A full', media: '🔋 Normal', baja: '🪫 Bajón' }[en] }));
+    document.getElementById('hero-stats').replaceChildren(...chips);
     document.getElementById('today-label').textContent = prettyDate(today());
     const v = ui.tab;
-    const content = v === 'hoy' ? viewHoy() : v === 'semana' ? viewSemana() : v === 'comida' ? viewComida() : v === 'suenos' ? viewSuenos() : viewJardin();
+    const content = v === 'hoy' ? viewHoy() : v === 'semana' ? viewSemana() : v === 'comida' ? viewComida() : v === 'suenos' ? viewSuenos() : v === 'celu' ? viewCelu() : v === 'foto' ? viewFoto() : v === 'compa' ? viewCompa() : viewJardin();
     document.getElementById('view').replaceChildren(...content.flat().filter(Boolean));
     document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === v)));
     renderOverlays();
@@ -1101,6 +1784,9 @@ const Logic = (() => {
 
   document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
   document.getElementById('open-settings').addEventListener('click', () => { ui.settings = true; ui.toast = null; renderOverlays(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && ui.tab === 'celu' && (ui.celu.estado === 'sinpermiso' || ui.celu.estado === 'listo') && !ui.celu.ejemplo) loadCelu();
+  });
   window.addEventListener('storage', e => {
     if (e.key === OWNER_KEY || e.key === null) { location.reload(); return; } // sesión cambiada en otra pestaña
     if (e.key === KEY) { loadLocal(); render(); }
