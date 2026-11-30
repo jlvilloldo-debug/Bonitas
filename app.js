@@ -1,7 +1,11 @@
 'use strict';
 /*LOGIC-START*/
 const Logic = (() => {
-  const CATS = ['facu', 'empleo', 'salud', 'ocio', 'comida'];
+  const CATS = ['estudio', 'trabajo', 'hogar', 'familia', 'salud', 'ocio', 'yo'];
+  const LEGACY_CAT = { facu: 'estudio', empleo: 'trabajo', comida: 'hogar', vida: 'hogar' };
+  const CAT_COLOR = { estudio: 'facu', trabajo: 'empleo', hogar: 'comida', familia: 'familia', salud: 'salud', ocio: 'ocio', yo: 'yo' };
+  const CAT_NAME = { estudio: 'Estudio', trabajo: 'Trabajo', hogar: 'Hogar', familia: 'Familia', salud: 'Salud', ocio: 'Ocio', yo: 'Para mí' };
+  const catOf = v => pick(typeof v === 'string' && LEGACY_CAT[v] ? LEGACY_CAT[v] : v, CATS, 'ocio');
   const WEIGHTS = ['liviana', 'media', 'pesada'];
   const ENERGIES = ['alta', 'media', 'baja'];
   const KINDS = ['flor', 'arbol'];
@@ -58,8 +62,39 @@ const Logic = (() => {
 
   function sanitizeState(raw) {
     const out = { version: 2, updatedAt: 0, name: '', sound: true, showNumbers: true, energy: null, tasks: [], goals: [], weekGoals: [], blooms: [], recent: [], examples: false,
-      profile: { age: 0, height: 0, weight: 0, activity: 'poca' }, meals: [], acts: [], water: [], screen: [], appCats: {}, pet: null, petInviteHidden: false };
+      profile: { age: 0, height: 0, weight: 0, activity: 'poca' }, meals: [], acts: [], water: [], screen: [], appCats: {}, pet: null, petInviteHidden: false,
+      calorias: false, checkins: [], cycle: { starts: [], periodLen: 5, symptoms: [] }, reading: { list: [], log: [], goal: 60 }, hardDay: '' };
     if (!obj(raw)) return out;
+    out.calorias = raw.calorias === true;
+    out.hardDay = isDateStr(raw.hardDay) ? raw.hardDay : '';
+    const ckSeen = new Set(), int = (v, lo, hi) => (typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi) ? v : 0;
+    for (const c of arr(raw.checkins).slice(-400)) {
+      if (!obj(c) || !isDateStr(c.date) || ckSeen.has(c.date)) continue; ckSeen.add(c.date);
+      out.checkins.push({ date: c.date, mood: int(c.mood, 1, 5), stress: int(c.stress, 1, 3), sleepH: int(c.sleepH, 3, 12), sleepQ: int(c.sleepQ, 1, 3), bed: pick(c.bed, ['temprano', 'normal', 'tarde'], '') });
+    }
+    out.checkins.sort((a, b) => a.date < b.date ? -1 : 1);
+    if (obj(raw.cycle)) {
+      const cy = raw.cycle;
+      out.cycle.starts = [...new Set(arr(cy.starts).filter(isDateStr))].sort().slice(-36);
+      out.cycle.periodLen = int(cy.periodLen, 2, 10) || 5;
+      const sySeen = new Set();
+      for (const x of arr(cy.symptoms).slice(-400)) {
+        if (!obj(x) || !isDateStr(x.date) || sySeen.has(x.date)) continue; sySeen.add(x.date);
+        const sy = [...new Set(arr(x.s).filter(v => SYMPTOMS.includes(v)))];
+        if (sy.length) out.cycle.symptoms.push({ date: x.date, s: sy });
+      }
+    }
+    if (obj(raw.reading)) {
+      const rd = raw.reading, rSeen = new Set();
+      for (const b of arr(rd.list).slice(0, 300)) {
+        if (!obj(b)) continue; const titulo = cleanText(b.titulo, 80); if (!titulo) continue;
+        let id = typeof b.id === 'string' && (/^b\d{2}$/.test(b.id) || ID_RE.test(b.id)) && !rSeen.has(b.id) ? b.id : uid();
+        rSeen.add(id);
+        out.reading.list.push({ id, titulo, autor: cleanText(b.autor, 60), estado: pick(b.estado, ['quiero', 'leyendo', 'leido'], 'quiero') });
+      }
+      for (const l of arr(rd.log).slice(-400)) { if (obj(l) && isDateStr(l.date) && int(l.min, 1, 300)) out.reading.log.push({ date: l.date, min: l.min }); }
+      out.reading.goal = [30, 60, 120, 180].includes(rd.goal) ? rd.goal : 60;
+    }
     out.petInviteHidden = raw.petInviteHidden === true;
     out.pet = sanitizePet(raw.pet);
     const seen = new Set();
@@ -82,11 +117,13 @@ const Logic = (() => {
     for (const t of arr(raw.tasks).slice(-MAX_ITEMS)) {
       if (!obj(t)) continue;
       const text = cleanText(t.text); if (!text || !isDateStr(t.date)) continue;
-      out.tasks.push({ id: fixId(t.id), text, date: t.date, cat: pick(t.cat, CATS, 'ocio'), weight: pick(t.weight, WEIGHTS, 'media'),
+      out.tasks.push({ id: fixId(t.id), text, date: t.date, cat: catOf(t.cat), weight: pick(t.weight, WEIGHTS, 'media'),
         time: (typeof t.time === 'string' && TIME_RE.test(t.time)) ? t.time : '',
         done: t.done === true, doneDate: (t.done === true && isDateStr(t.doneDate)) ? t.doneDate : '',
-        carried: t.carried === true, created: num(t.created), ex: t.ex === true });
+        carried: t.carried === true, created: num(t.created), ex: t.ex === true, prio: t.prio === true });
     }
+    const prioCount = {};
+    for (const t of out.tasks) { if (!t.prio) continue; prioCount[t.date] = (prioCount[t.date] || 0) + 1; if (prioCount[t.date] > 3) t.prio = false; }
     for (const g of arr(raw.goals).slice(0, MAX_GOALS)) {
       if (!obj(g)) continue;
       const text = cleanText(g.text); if (!text) continue;
@@ -95,7 +132,7 @@ const Logic = (() => {
         if (!obj(st)) continue; const sx = cleanText(st.text); if (!sx) continue;
         steps.push({ id: fixId(st.id), text: sx, done: st.done === true });
       }
-      out.goals.push({ id: fixId(g.id), text, cat: pick(g.cat, CATS, 'ocio'), due: isDateStr(g.due) ? g.due : '', steps, ex: g.ex === true });
+      out.goals.push({ id: fixId(g.id), text, cat: catOf(g.cat), due: isDateStr(g.due) ? g.due : '', steps, ex: g.ex === true });
     }
     for (const w of arr(raw.weekGoals).slice(-MAX_WEEKGOALS)) {
       if (!obj(w)) continue; const text = cleanText(w.text); if (!text || !isDateStr(w.week)) continue;
@@ -103,7 +140,7 @@ const Logic = (() => {
     }
     for (const b of arr(raw.blooms).slice(-MAX_ITEMS)) {
       if (!obj(b) || !isDateStr(b.date)) continue;
-      out.blooms.push({ id: fixId(b.id), src: (typeof b.src === 'string' && ID_RE.test(b.src)) ? b.src : '', date: b.date, cat: pick(b.cat, CATS, 'ocio'), kind: pick(b.kind, KINDS, 'flor'), ex: b.ex === true });
+      out.blooms.push({ id: fixId(b.id), src: (typeof b.src === 'string' && ID_RE.test(b.src)) ? b.src : '', date: b.date, cat: catOf(b.cat), kind: pick(b.kind, KINDS, 'flor'), ex: b.ex === true });
     }
     for (const m of arr(raw.meals).slice(-MAX_ITEMS)) {
       if (!obj(m) || !isDateStr(m.date)) continue;
@@ -191,6 +228,7 @@ const Logic = (() => {
     else {
       if (ctx.energy === 'baja' || ctx.energy === 'alta') want.push(ctx.energy);
       if (ctx.cat) want.push(ctx.cat);
+      if (typeof ctx.tag === 'string') want.push(ctx.tag);
       if (ctx.weight === 'pesada') want.push('pesada');
       if (typeof ctx.hour === 'number') { if (ctx.hour < 11) want.push('manana'); if (ctx.hour >= 20) want.push('noche'); }
     }
@@ -352,6 +390,138 @@ const Logic = (() => {
   }
   function dayRange(d) { const p = d.split('-').map(Number); const a = new Date(p[0], p[1] - 1, p[2]).getTime(); const b = new Date(p[0], p[1] - 1, p[2] + 1).getTime(); return [a, b]; }
 
+  // ---- Ciclo, check-in, cruces y resumen semanal ----
+  const SYMPTOMS = ['colicos', 'hinchazon', 'dolor_cabeza', 'sensibilidad', 'acne', 'antojos', 'cansancio', 'flujo_abundante'];
+  function cycleStats(cy) {
+    const st = (cy && cy.starts) || [], lens = [];
+    for (let i = 1; i < st.length; i++) { const d = daysBetween(st[i - 1], st[i]); if (d >= 15 && d <= 60) lens.push(d); }
+    const last = lens.slice(-6);
+    return { len: last.length ? Math.round(last.reduce((a, b) => a + b, 0) / last.length) : 28, samples: last.length };
+  }
+  function cycleInfo(cy, date) {
+    if (!cy || !Array.isArray(cy.starts) || !cy.starts.length || !isDateStr(date)) return null;
+    const prev = cy.starts.filter(d => d <= date); if (!prev.length) return null;
+    const start = prev[prev.length - 1], len = cycleStats(cy).len, pl = cy.periodLen || 5;
+    const day = daysBetween(start, date) + 1, ov = len - 14;
+    let phase;
+    if (day <= pl) phase = 'menstrual';
+    else if (day > len) phase = 'esperando';
+    else if (day >= ov - 1 && day <= ov + 1) phase = 'ovulatoria';
+    else if (day < ov - 1) phase = 'folicular';
+    else if (day > len - 5) phase = 'premenstrual';
+    else phase = 'lutea';
+    const nextStart = addDays(start, len);
+    return { day, len, phase, start, nextStart, daysToNext: daysBetween(date, nextStart) };
+  }
+  const PHASE_INFO = {
+    menstrual: { nombre: 'Menstruación', emoji: '🩸', tip: 'Muchas personas tienen menos energía estos días: agenda liviana, calorcito y mimos.' },
+    folicular: { nombre: 'Fase folicular', emoji: '🌱', tip: 'Suele subir la energía: buen momento para arrancar cosas nuevas.' },
+    ovulatoria: { nombre: 'Ovulación', emoji: '✨', tip: 'Energía social en alza: ideal para reuniones, presentaciones o ver amigas.' },
+    lutea: { nombre: 'Fase lútea', emoji: '🍂', tip: 'Buen momento para cerrar pendientes y ordenar.' },
+    premenstrual: { nombre: 'Premenstrual', emoji: '🌙', tip: 'Puede aparecer más cansancio o sensibilidad: priorizá lo importante y descansá.' },
+    esperando: { nombre: 'Por venir', emoji: '⏳', tip: 'Tu período podría llegar en estos días. Si ya llegó, anotalo.' },
+  };
+  const checkinOf = (st, d) => st.checkins.find(c => c.date === d) || null;
+  function dayInsight(st, date) {
+    const ck = checkinOf(st, date), info = cycleInfo(st.cycle, date), r = [];
+    if (ck && ck.sleepH && ck.sleepH <= 5) r.push('dormiste poco');
+    if (ck && ck.stress === 3) r.push('venís con mucho estrés');
+    if (ck && ck.mood && ck.mood <= 2) r.push('tu ánimo está bajo');
+    if (info && (info.phase === 'premenstrual' || info.phase === 'menstrual')) r.push(info.phase === 'menstrual' ? 'estás menstruando' : 'estás en tu fase premenstrual');
+    if (!r.length) return null;
+    const list = r.length === 1 ? r[0] : r.slice(0, -1).join(', ') + ' y ' + r[r.length - 1];
+    return { liviana: true, text: list.charAt(0).toUpperCase() + list.slice(1) + ': hoy conviene una agenda liviana. Elegí solo lo importante 💛' };
+  }
+  function burnoutAlert(st, date) {
+    for (let i = 0; i < 3; i++) { const c = checkinOf(st, addDays(date, -i)); if (!c || !c.sleepH || c.sleepH > 6 || c.stress < 2) return false; }
+    return true;
+  }
+  function weekReport(st, date) {
+    const ws = weekStart(date), we = addDays(ws, 6), inW = d => d >= ws && d <= we;
+    const done = st.tasks.filter(t => t.done && inW(t.doneDate || t.date));
+    const byCat = {}; for (const t of done) byCat[t.cat] = (byCat[t.cat] || 0) + 1;
+    const topCat = Object.keys(byCat).sort((a, b) => byCat[b] - byCat[a])[0] || '';
+    const ck = st.checkins.filter(c => inW(c.date));
+    const avg = (xs) => xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length * 10) / 10 : 0;
+    return { done: done.length, byCat, topCat, flowers: st.blooms.filter(b => inW(b.date)).length,
+      sleepAvg: avg(ck.filter(c => c.sleepH).map(c => c.sleepH)), moodAvg: avg(ck.filter(c => c.mood).map(c => c.mood)),
+      stressDays: ck.filter(c => c.stress === 3).length, readMin: weekReadingMinutes(st, date), checkins: ck.length };
+  }
+  // Datos sensibles (ciclo, sueño, ánimo): solo en el dispositivo
+  const LOCAL_ONLY = ['cycle', 'checkins'];
+  function cloudCopy(st) { const c = Object.assign({}, st); for (const k of LOCAL_ONLY) delete c[k]; return c; }
+  function mergeLocalSensitive(remote, local) { const m = Object.assign({}, remote); for (const k of LOCAL_ONLY) m[k] = local[k]; return m; }
+
+  // ---- Libros ----
+  const BOOK_TIPOS = ['autoayuda', 'novela', 'cuentos', 'ensayo', 'poesia', 'grafica'];
+  const BOOK_ANIMOS = ['bajon', 'ansiosa', 'motivada', 'tranquila', 'curiosa', 'romantica'];
+  const BOOKS = [
+    ['b01', 'Hábitos atómicos', 'James Clear', 'autoayuda', ['motivada'], true, 'Cambios chiquitos que suman a lo grande. Capítulos cortos y prácticos.'],
+    ['b02', 'El poder del ahora', 'Eckhart Tolle', 'autoayuda', ['ansiosa', 'tranquila'], false, 'Para bajar el ruido de la cabeza y volver al presente.'],
+    ['b03', 'Los cuatro acuerdos', 'Miguel Ruiz', 'autoayuda', ['tranquila', 'motivada', 'ansiosa'], true, 'Cuatro ideas simples para vivir más liviana. Se lee en una tarde.'],
+    ['b04', 'El hombre en busca de sentido', 'Viktor Frankl', 'autoayuda', ['bajon', 'curiosa'], true, 'Encontrar sentido incluso en lo más difícil. Corto y profundo.'],
+    ['b05', 'Mujeres que corren con los lobos', 'Clarissa Pinkola Estés', 'ensayo', ['curiosa', 'motivada'], false, 'Cuentos y mitos para reconectar con tu fuerza.'],
+    ['b06', 'Inteligencia emocional', 'Daniel Goleman', 'autoayuda', ['curiosa', 'ansiosa'], false, 'Entender lo que sentís para manejarlo mejor.'],
+    ['b07', 'Mindset: la actitud del éxito', 'Carol Dweck', 'autoayuda', ['motivada'], false, 'Por qué creer que podés aprender cambia todo.'],
+    ['b08', 'El arte de no amargarse la vida', 'Rafael Santandreu', 'autoayuda', ['ansiosa', 'bajon'], false, 'Herramientas para no hacer un drama de cada cosa.'],
+    ['b09', 'Encuentra tu persona vitamina', 'Marian Rojas Estapé', 'autoayuda', ['bajon', 'curiosa'], false, 'Los vínculos que nos hacen bien, explicados con ciencia y calidez.'],
+    ['b10', 'Cómo hacer que te pasen cosas buenas', 'Marian Rojas Estapé', 'autoayuda', ['ansiosa', 'motivada'], false, 'Cómo el estrés afecta al cuerpo y qué hacer al respecto.'],
+    ['b11', 'Ikigai', 'Héctor García y Francesc Miralles', 'autoayuda', ['tranquila', 'curiosa'], true, 'La razón de ser según la isla de las personas más longevas.'],
+    ['b12', 'Los dones de la imperfección', 'Brené Brown', 'autoayuda', ['bajon', 'ansiosa'], true, 'Soltar la perfección y abrazarte como sos.'],
+    ['b13', 'Quiérete mucho, maltrátate poco', 'Walter Riso', 'autoayuda', ['bajon'], true, 'Autoestima en dosis cortas y claras.'],
+    ['b14', 'Cuando todo se derrumba', 'Pema Chödrön', 'autoayuda', ['bajon', 'ansiosa'], true, 'Consejos amables para atravesar momentos difíciles.'],
+    ['b15', 'La magia del orden', 'Marie Kondo', 'autoayuda', ['motivada', 'tranquila'], true, 'Ordenar la casa para ordenar la cabeza.'],
+    ['b16', 'Libera tu magia', 'Elizabeth Gilbert', 'autoayuda', ['motivada', 'curiosa'], false, 'Creatividad sin miedo: para animarte a crear.'],
+    ['b17', 'El camino del artista', 'Julia Cameron', 'autoayuda', ['motivada', 'bajon'], false, 'Un curso de 12 semanas para recuperar tu creatividad.'],
+    ['b18', 'Padre rico, padre pobre', 'Robert Kiyosaki', 'autoayuda', ['motivada', 'curiosa'], false, 'Ideas básicas para pensar distinto la plata.'],
+    ['b19', 'Sapiens', 'Yuval Noah Harari', 'ensayo', ['curiosa'], false, 'La historia de la humanidad contada como una aventura.'],
+    ['b20', 'Razones para seguir viviendo', 'Matt Haig', 'ensayo', ['bajon', 'ansiosa'], true, 'Un relato honesto y esperanzador sobre la depresión. Capítulos muy cortos.'],
+    ['b21', 'La biblioteca de la medianoche', 'Matt Haig', 'novela', ['bajon', 'curiosa'], false, 'Una novela sobre segundas oportunidades y todas las vidas posibles.'],
+    ['b22', 'Antes de que se enfríe el café', 'Toshikazu Kawaguchi', 'novela', ['tranquila', 'bajon'], true, 'Historias tiernas en un café que permite viajar en el tiempo.'],
+    ['b23', 'Eleanor Oliphant está perfectamente', 'Gail Honeyman', 'novela', ['bajon', 'tranquila'], false, 'Soledad, humor y amistad: te va a abrazar.'],
+    ['b24', 'Los siete maridos de Evelyn Hugo', 'Taylor Jenkins Reid', 'novela', ['romantica', 'curiosa'], false, 'Glamour, secretos y amor. Imposible de soltar.'],
+    ['b25', 'Gente normal', 'Sally Rooney', 'novela', ['romantica', 'tranquila'], false, 'Una historia de amor intensa y muy real.'],
+    ['b26', 'Orgullo y prejuicio', 'Jane Austen', 'novela', ['romantica'], false, 'El clásico romántico con heroína de carácter.'],
+    ['b27', 'Como agua para chocolate', 'Laura Esquivel', 'novela', ['romantica', 'tranquila'], false, 'Amor, cocina y magia en capítulos con receta.'],
+    ['b28', 'La casa de los espíritus', 'Isabel Allende', 'novela', ['curiosa', 'romantica'], false, 'Tres generaciones de mujeres fuertes.'],
+    ['b29', 'Mujercitas', 'Louisa May Alcott', 'novela', ['tranquila', 'romantica'], false, 'Hermanas, sueños y crecer juntas.'],
+    ['b30', 'El cuento de la criada', 'Margaret Atwood', 'novela', ['curiosa'], false, 'Una distopía que hace pensar en la libertad.'],
+    ['b31', 'Las viudas de los jueves', 'Claudia Piñeiro', 'novela', ['curiosa'], false, 'Suspenso argentino en un country cerrado.'],
+    ['b32', 'Elena sabe', 'Claudia Piñeiro', 'novela', ['curiosa', 'bajon'], true, 'Novela corta e intensa sobre una madre y una hija.'],
+    ['b33', 'La chica del tren', 'Paula Hawkins', 'novela', ['curiosa'], false, 'Thriller psicológico de ritmo rápido.'],
+    ['b34', 'Las cosas que perdimos en el fuego', 'Mariana Enriquez', 'cuentos', ['curiosa'], true, 'Cuentos de terror argentinos, uno por sesión.'],
+    ['b35', 'Bestiario', 'Julio Cortázar', 'cuentos', ['curiosa', 'tranquila'], true, 'Cuentos cortos y fantásticos para leer de a uno.'],
+    ['b36', 'Ficciones', 'Jorge Luis Borges', 'cuentos', ['curiosa'], true, 'Cuentos breves que te vuelan la cabeza.'],
+    ['b37', 'El principito', 'Antoine de Saint-Exupéry', 'novela', ['bajon', 'tranquila'], true, 'Corto, tierno y siempre dice algo nuevo.'],
+    ['b38', 'Rebelión en la granja', 'George Orwell', 'novela', ['curiosa'], true, 'Una fábula corta y filosa sobre el poder.'],
+    ['b39', 'Leche y miel', 'Rupi Kaur', 'poesia', ['bajon', 'romantica'], true, 'Poemas breves sobre amor, dolor y sanar.'],
+    ['b40', 'Veinte poemas de amor y una canción desesperada', 'Pablo Neruda', 'poesia', ['romantica'], true, 'El clásico para leer de a un poema.'],
+    ['b41', 'Persépolis', 'Marjane Satrapi', 'grafica', ['curiosa'], true, 'Novela gráfica sobre crecer en Irán. Se lee volando.'],
+    ['b42', 'Heartstopper', 'Alice Oseman', 'grafica', ['romantica', 'tranquila', 'bajon'], true, 'Novela gráfica dulce que te arregla el día.'],
+    ['b43', 'El diario de Ana Frank', 'Ana Frank', 'ensayo', ['curiosa', 'bajon'], true, 'Entradas cortas de un diario que marcó la historia.'],
+    ['b44', 'El club de las 5 de la mañana', 'Robin Sharma', 'autoayuda', ['motivada'], false, 'Rutinas de mañana para arrancar con todo.'],
+  ].map(([id, titulo, autor, tipo, animo, corto, porque]) => ({ id, titulo, autor, tipo, animo, corto, porque }));
+  function recommendBooks(o) {
+    o = obj(o) ? o : {};
+    const animo = BOOK_ANIMOS.includes(o.animo) ? o.animo : 'tranquila';
+    const min = (typeof o.minutos === 'number' && Number.isFinite(o.minutos)) ? o.minutos : 15;
+    const tipo = BOOK_TIPOS.includes(o.tipo) ? o.tipo : 'todos';
+    const excl = new Set(arr(o.excluir)), seed = (typeof o.seed === 'number' && Number.isFinite(o.seed)) ? Math.floor(o.seed) : 0;
+    let pool = BOOKS.filter(b => !excl.has(b.id) && (tipo === 'todos' || b.tipo === tipo));
+    if (pool.length < 3) pool = BOOKS.filter(b => !excl.has(b.id));
+    const jitter = id => { let x = 2166136261; const str = id + ':' + seed; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619); } return ((x >>> 0) % 1000) / 1000 * 1.5; };
+    const score = b => (b.animo.includes(animo) ? 4 : 0) + (min <= 15 ? (b.corto ? 2 : 0) : (b.corto ? 0.5 : 1)) + jitter(b.id);
+    return pool.map(b => ({ b, sc: score(b) })).sort((x, y) => y.sc - x.sc).slice(0, 3).map(x => x.b);
+  }
+  function readingMoodFromCheckin(ck) {
+    if (!ck) return 'tranquila';
+    if (ck.mood && ck.mood <= 2) return 'bajon';
+    if (ck.stress === 3) return 'ansiosa';
+    if (ck.mood >= 4) return 'motivada';
+    return 'tranquila';
+  }
+  function weekReadingMinutes(st, date) { const ws = weekStart(date), we = addDays(ws, 6); return st.reading.log.filter(l => l.date >= ws && l.date <= we).reduce((a, l) => a + l.min, 0); }
+
   // ---- Mi compañero (mascota) ----
   const PET_SPECIES = ['perro', 'gato', 'conejo'];
   const PET_DEFAULT = { main: '#c8a070', second: '#8c704e' };
@@ -466,20 +636,27 @@ const Logic = (() => {
     ['p17', '¡Estás on fire! 🔥 Aprovechá la ola.', ['alta']],
     ['p18', 'Hoy venís con todo. Que tiemble la lista.', ['alta']],
     ['p19', 'Energía a full y se nota. Brillás.', ['alta']],
-    ['p20', 'Un tema menos. El final ya te tiene miedo. 📚', ['facu']],
-    ['p21', 'Estudiar con todo lo que hacés... sos una genia y lo sabés.', ['facu']],
-    ['p22', 'Cada hora de estudio es un ladrillo de tu título. Ya es casi una pared.', ['facu']],
-    ['p23', 'Laburo listo. Ahora a cuidar a la jefa más importante: vos.', ['empleo']],
-    ['p24', 'Lo resolviste con estilo. Que te suban el sueldo. 💸', ['empleo']],
-    ['p25', 'Profesional y con onda. Combo completo.', ['empleo']],
+    ['p20', 'Un tema menos. El final ya te tiene miedo. 📚', ['estudio']],
+    ['p21', 'Estudiar con todo lo que hacés... sos una genia y lo sabés.', ['estudio']],
+    ['p22', 'Cada hora de estudio es un ladrillo de tu título. Ya es casi una pared.', ['estudio']],
+    ['p23', 'Laburo listo. Ahora a cuidar a la jefa más importante: vos.', ['trabajo']],
+    ['p24', 'Lo resolviste con estilo. Que te suban el sueldo. 💸', ['trabajo']],
+    ['p25', 'Profesional y con onda. Combo completo.', ['trabajo']],
     ['p26', 'Tu cuerpo te dice gracias. Literal.', ['salud']],
     ['p27', 'Cuidarte es la mejor inversión. Y no paga impuestos.', ['salud']],
     ['p28', 'Salud: check. Sos tu propia prioridad. 💚', ['salud']],
     ['p29', 'Divertirte también es productivo. Lo dice la ciencia (y Bonita).', ['ocio']],
     ['p30', 'Un rato para vos: el mejor plan del día.', ['ocio']],
     ['p31', 'Disfrutar sin culpa: desbloqueado. 🎉', ['ocio']],
-    ['p32', 'Comer rico y nutrirte: tu cuerpo aplaude.', ['comida']],
-    ['p33', 'Organizar tu comida es quererte. Y hoy te quisiste.', ['comida']],
+    ['p32', 'Comer rico y nutrirte: tu cuerpo aplaude.', ['hogar']],
+    ['p33', 'Organizar tu comida es quererte. Y hoy te quisiste.', ['hogar']],
+    ['p42', 'Un capítulo más en tu cuenta. Leer también es cuidarte 📖', ['lectura']],
+    ['p43', 'Minutos de lectura: el mejor regalo que te hiciste hoy 📚', ['lectura']],
+    ['p44', 'Cada página te lleva a otro lugar. ¡Buen viaje! ✨', ['lectura']],
+    ['p45', 'La casa en orden, la cabeza también. Bien ahí 🏡', ['hogar']],
+    ['p46', 'Tiempo con los tuyos: lo que más vale 💞', ['familia']],
+    ['p47', 'Te elegiste. Eso es amor propio en acción 💖', ['yo']],
+    ['p48', 'Un rato para vos no es un lujo: es necesario ✨', ['yo']],
     ['p34', 'Eso era un monstruo y lo bajaste. Aplaudite. 👏', ['pesada']],
     ['p35', 'Lo más difícil ya pasó. Y lo hiciste vos, campeona.', ['pesada']],
     ['p36', 'Arrancaste ganando. El día ya es tuyo. ☀️', ['manana']],
@@ -493,6 +670,8 @@ const Logic = (() => {
   return { CATS, WEIGHTS, ENERGIES, MEALS, ACTIVITY_LEVELS, MAX_ITEMS, MAX_WEEKGOALS, MAX_TEXT, uid, dateToStr, isDateStr, addDays, daysBetween, weekday, weekStart, weekDates,
     cleanText, sanitizeState, pruneOld, orderTasks, rollover, goalProgress, pickPhrase, pushRecent, weekSummary, kcalBurned, dailyNeed, dayBalance,
     FOODS, ACTIVITIES, MENU_COMBOS, proposeMenu, PHRASES,
+    CAT_COLOR, CAT_NAME, SYMPTOMS, cycleStats, cycleInfo, PHASE_INFO, dayInsight, burnoutAlert, weekReport, cloudCopy, mergeLocalSensitive,
+    BOOKS, BOOK_TIPOS, BOOK_ANIMOS, recommendBooks, readingMoodFromCheckin, weekReadingMinutes,
     PET_SPECIES, sanitizePet, petColorsFromPixels, petDailyMessage, petTapReaction, isPetAnniversary,
     SCREEN_CATS, classifyApp, isBrowser, sanitizeUso, summarizeUso, fmtDur, dayRange, MOODS, MOOD_MESSAGES, moodFromExpressions, pickMoodMessage };
 })();
@@ -506,7 +685,8 @@ const Logic = (() => {
   const LAST_KEY = 'bonita.ultimaSync';
   const MEDIA_OWNER_KEY = 'bonita.recuerdosDe';
   const SVGNS = 'http://www.w3.org/2000/svg';
-  const CAT_LABEL = { facu: 'Facultad', empleo: 'Empleo', salud: 'Salud', ocio: 'Ocio', comida: 'Comida' };
+  const CAT_LABEL = L.CAT_NAME;
+  const col = c => L.CAT_COLOR[c] || c; // categoría -> nombre de color
   const WEIGHT_LABEL = { liviana: 'Liviana', media: 'Media', pesada: 'Pesada' };
   const ENERGY_LABEL = { alta: 'A full', media: 'Normal', baja: 'Bajón' };
   const ENERGY_TIP = {
@@ -551,7 +731,7 @@ const Logic = (() => {
   // ---- Estado ----
   const today = () => L.dateToStr(new Date());
   let state = L.sanitizeState(null), storageOk = true, movedNotice = 0;
-  const ui = { tab: 'hoy', date: today(), form: { cat: 'facu', weight: 'media' }, goalForm: { cat: 'facu' }, mealSel: 'desayuno', foodQuery: '', actSel: 'a01',
+  const ui = { tab: 'hoy', date: today(), form: { cat: 'estudio', weight: 'media' }, goalForm: { cat: 'estudio' }, mealSel: 'desayuno', foodQuery: '', actSel: 'a01',
     celu: { estado: 'inicio', modo: 'hoy', dias: {}, ejemplo: false }, compa: { editing: false, form: null, media: null, confirm: null, busy: false }, petTap: null, petTapN: 0, foto: { estado: 'inicio' }, moodRecent: [],
     menu: null, confirm: null, settings: false, login: false, migrate: false, loginErr: '', loginBusy: false, celebrate: null, toast: null };
 
@@ -578,19 +758,19 @@ const Logic = (() => {
   function seedExamples() {
     const d = today(), now = Date.now(), y = L.addDays(d, -1), y2 = L.addDays(d, -2);
     const T = (text, cat, weight, time, done, date) => ({ id: L.uid(), text, date: date || d, cat, weight, time: time || '', done: !!done, doneDate: done ? (date || d) : '', carried: false, created: now, ex: true });
-    const t1 = T('Leer el apunte de Estadística', 'facu', 'pesada', '10:00');
-    const t2 = T('Responder mails del laburo', 'empleo', 'media', '09:00', true);
+    const t1 = T('Leer el apunte de Estadística', 'estudio', 'pesada', '10:00');
+    const t2 = T('Responder mails del laburo', 'trabajo', 'media', '09:00', true);
     const t3 = T('Turno con la dermatóloga', 'salud', 'liviana', '17:30');
     const t4 = T('Cine con amigas', 'ocio', 'liviana', '21:00');
-    const t5 = T('Preparar viandas de la semana', 'comida', 'media', '');
-    const t6 = T('Entregar informe mensual', 'empleo', 'pesada', '', true, y);
+    const t5 = T('Preparar viandas de la semana', 'hogar', 'media', '');
+    const t6 = T('Entregar informe mensual', 'trabajo', 'pesada', '', true, y);
     const t7 = T('Clase de yoga', 'salud', 'media', '', true, y2);
     state.tasks = [t1, t2, t3, t4, t5, t6, t7];
     state.blooms = [t2, t6, t7].map(t => ({ id: L.uid(), src: t.id, date: t.date, cat: t.cat, kind: 'flor', ex: true }));
-    const g = { id: L.uid(), text: 'Aprobar el final de Estadística', cat: 'facu', due: L.addDays(d, 45), ex: true,
+    const g = { id: L.uid(), text: 'Aprobar el final de Estadística', cat: 'estudio', due: L.addDays(d, 45), ex: true,
       steps: [{ id: L.uid(), text: 'Juntar los apuntes', done: true }, { id: L.uid(), text: 'Hacer los TP viejos', done: false }, { id: L.uid(), text: 'Simulacro de examen', done: false }] };
     state.goals = [g];
-    state.blooms.push({ id: L.uid(), src: g.steps[0].id, date: y, cat: 'facu', kind: 'arbol', ex: true });
+    state.blooms.push({ id: L.uid(), src: g.steps[0].id, date: y, cat: 'estudio', kind: 'arbol', ex: true });
     state.weekGoals = [{ id: L.uid(), text: 'Dormir 7 horas tres noches', week: L.weekStart(d), done: false, ex: true }];
     state.meals = [{ id: L.uid(), date: d, name: 'Café con leche', kcal: 120, meal: 'desayuno', ex: true }, { id: L.uid(), date: d, name: 'Tostada integral', kcal: 65, meal: 'desayuno', ex: true }];
     state.acts = [{ id: L.uid(), date: d, name: 'Caminar', minutes: 30, kcal: 105, ex: true }];
@@ -639,7 +819,7 @@ const Logic = (() => {
       const lastSync = Number(lsGet(LAST_KEY)) || 0;
       const localChanged = state.updatedAt > lastSync; // ¿hubo cambios en este dispositivo desde la última sincronización?
       if (data && data.datos && (!localChanged || remoteTime > state.updatedAt)) {
-        state = L.sanitizeState(data.datos); state.updatedAt = remoteTime;
+        state = L.mergeLocalSensitive(L.sanitizeState(data.datos), state); state.updatedAt = remoteTime;
         applyRollover(); lsSet(KEY, JSON.stringify(state)); lsSet(LAST_KEY, String(remoteTime));
         status = 'Sincronizado';
       } else { await push(); }
@@ -647,10 +827,11 @@ const Logic = (() => {
     }
     async function push() {
       if (!client || !user) return;
-      const body = JSON.stringify(state);
+      const datos = L.cloudCopy(state); // ciclo, sueño y ánimo nunca salen del celu
+      const body = JSON.stringify(datos);
       if (body.length > 1900000) { status = 'Tus datos son muchos: borrá cosas viejas para sincronizar'; render(); return; }
       const stamp = state.updatedAt || Date.now();
-      const { error } = await client.from('bonita_estado').upsert({ user_id: user.id, datos: state, actualizado: new Date(stamp).toISOString() }, { onConflict: 'user_id' });
+      const { error } = await client.from('bonita_estado').upsert({ user_id: user.id, datos, actualizado: new Date(stamp).toISOString() }, { onConflict: 'user_id' });
       status = error ? 'Sin conexión: se guarda en este celu' : 'Sincronizado';
       if (!error) lsSet(LAST_KEY, String(stamp));
       if (ui.settings) renderOverlays();
@@ -730,7 +911,7 @@ const Logic = (() => {
   // ---- Dibujos ----
   function hash(str) { let x = 2166136261; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; }
   function flower(x, y, scale, cat, isNew) {
-    const inner = s('g', { class: (isNew ? 'pop ' : '') + 'cat-' + cat });
+    const inner = s('g', { class: (isNew ? 'pop ' : '') + 'cat-' + col(cat) });
     const sway = s('g', { class: 'sway' });
     sway.appendChild(s('path', { class: 'stem', d: 'M0 0 Q 2 -10 0 -20' }));
     sway.appendChild(s('ellipse', { class: 'leaf', cx: 4, cy: -8, rx: 4, ry: 1.8, transform: 'rotate(-30 4 -8)' }));
@@ -743,7 +924,7 @@ const Logic = (() => {
     return s('g', { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${scale.toFixed(2)})` }, inner);
   }
   function tree(x, y, scale, cat) {
-    const inner = s('g', { class: 'cat-' + cat });
+    const inner = s('g', { class: 'cat-' + col(cat) });
     inner.appendChild(s('rect', { class: 'trunk', x: -2.5, y: -22, width: 5, height: 22, rx: 2 }));
     inner.appendChild(s('circle', { class: 'crown', cx: 0, cy: -30, r: 13 }));
     inner.appendChild(s('circle', { class: 'crown', cx: -9, cy: -23, r: 8 }));
@@ -808,6 +989,7 @@ const Logic = (() => {
   function removeBlooms(src) { state.blooms = state.blooms.filter(b => b.src !== src); }
   function celebrate(ctx, bloom) {
     const ph = L.pickPhrase(L.PHRASES, Object.assign({ hour: new Date().getHours() }, ctx), state.recent);
+    if (!L.CATS.includes(ctx.cat)) ctx = Object.assign({}, ctx, { cat: 'yo' });
     state.recent = L.pushRecent(state.recent, ph.id);
     ui.celebrate = { phrase: ph.text, cat: ctx.cat || 'ocio', kind: ctx.kind || 'flor', bloomId: bloom.id };
     chime();
@@ -858,7 +1040,7 @@ const Logic = (() => {
   // ---- Vistas ----
   function catChooser(current, onPick, idp) {
     return h('div', { class: 'seg', role: 'group', 'aria-label': 'Área' },
-      L.CATS.map(c => h('button', { type: 'button', class: 'seg-btn ' + c, id: idp + '-' + c, 'aria-pressed': String(current === c), onclick: () => onPick(c) }, h('span', { class: 'dot ' + c }), CAT_LABEL[c])));
+      L.CATS.map(c => h('button', { type: 'button', class: 'seg-btn ' + col(c), id: idp + '-' + c, 'aria-pressed': String(current === c), onclick: () => onPick(c) }, h('span', { class: 'dot ' + c }), CAT_LABEL[c])));
   }
   function keepValues(ids, fn) {
     const vals = ids.map(id => { const el = document.getElementById(id); return el ? el.value : ''; });
@@ -876,23 +1058,14 @@ const Logic = (() => {
     if (Cloud.user && /muchos/.test(Cloud.status)) out.push(h('div', { class: 'note ocio' }, h('p', { text: Cloud.status })));
     if (!storageOk) out.push(h('div', { class: 'note ocio' }, h('p', { text: 'Este navegador no deja guardar datos. Lo que cargues se pierde al cerrar.' })));
 
+    if (isToday && state.hardDay === t) return out.concat(hardDayView());
     if (isToday) {
-      const en = todayEnergy();
-      if (!en) {
-        out.push(h('section', { class: 'card', 'aria-labelledby': 'energy-h' }, h('p', { class: 'eyebrow', text: 'Check-in del día' }),
-          h('h2', { id: 'energy-h', text: '¿Cómo viene tu batería hoy?' }),
-          h('div', { class: 'energy-opts' }, L.ENERGIES.map(lv => h('button', { type: 'button', class: 'energy-btn ' + lv, id: 'energy-' + lv, onclick: () => { state.energy = { date: today(), level: lv }; commit(); } }, battery(lv), ENERGY_LABEL[lv]))),
-          h('p', { class: 'small-note', text: 'Según lo que elijas, te ordenamos el día.' })));
-      } else {
-        const card = h('section', { class: 'card', 'aria-label': 'Tu energía' },
-          h('div', { class: 'energy-set' }, battery(en),
-            h('p', { class: 'spacer' }, h('strong', { text: ENERGY_LABEL[en] + '. ' }), ENERGY_TIP[en]),
-            h('button', { type: 'button', class: 'link-btn', id: 'energy-change', onclick: () => { state.energy = null; commit(); }, text: 'Cambiar' })));
-        if (en === 'baja' && !state.tasks.some(x => x.date === t && x.cat === 'ocio' && !x.done)) {
-          card.appendChild(h('div', null, h('button', { type: 'button', class: 'btn ocio', id: 'add-me-time', onclick: () => addTask('Un rato para mí: 20 minutos', t, 'ocio', 'liviana', ''), text: '+ Sumar un rato para mí' })));
-        }
-        out.push(card);
-      }
+      const ins = L.dayInsight(state, t), burn = L.burnoutAlert(state, t);
+      if (burn) out.push(h('div', { class: 'note facu', role: 'status' }, h('p', { text: 'Venís de varios días con poco descanso y mucho estrés. ¿Y si hoy bajamos un cambio? 💛' }),
+        h('button', { class: 'btn facu small', type: 'button', id: 'hard-from-alert', onclick: () => { state.hardDay = t; commit(); }, text: 'Modo día difícil' })));
+      else if (ins) out.push(h('div', { class: 'note facu', role: 'status' }, h('p', { text: '💡 ' + ins.text })));
+      out.push(checkinCard());
+      out.push(prioritiesCard());
     }
     if (isToday) { const pc = petTodayCard(); if (pc) out.push(pc); }
     if (isToday) out.push(h('div', { class: 'feature-row' },
@@ -920,17 +1093,73 @@ const Logic = (() => {
     return out;
   }
 
+  const MOOD_EMO = ['', '😣', '😕', '😐', '🙂', '😄'], MOOD_TXT = ['', 'Muy mal', 'Mal', 'Más o menos', 'Bien', 'Genial'];
+  const STRESS_TXT = ['', 'Tranqui', 'Algo', 'Mucho'], SLEEPQ_TXT = ['', 'Mal', 'Más o menos', 'Bien'];
+  function todayCheckin() { return state.checkins.find(c => c.date === today()) || null; }
+  function setCheckin(field, val) {
+    const t = today(); let c = state.checkins.find(x => x.date === t);
+    if (!c) { c = { date: t, mood: 0, stress: 0, sleepH: 0, sleepQ: 0, bed: '' }; state.checkins.push(c); if (state.checkins.length > 400) state.checkins = state.checkins.slice(-400); }
+    c[field] = c[field] === val ? 0 : val; commit();
+  }
+  function checkinCard() {
+    const c = todayCheckin() || {}, en = todayEnergy();
+    const complete = c.mood && c.stress && c.sleepH && c.sleepQ && en;
+    if (complete && !ui.ckEdit) {
+      const card = h('section', { class: 'card', 'aria-label': 'Tu check-in de hoy' },
+        h('div', { class: 'row' }, h('p', { class: 'eyebrow spacer', text: 'Tu check-in de hoy' }), h('button', { type: 'button', class: 'link-btn', id: 'ck-edit', onclick: () => { ui.ckEdit = true; render(); }, text: 'Editar' })),
+        h('div', { class: 'ck-sum' }, h('span', { class: 'chip facu', text: MOOD_EMO[c.mood] + ' ' + MOOD_TXT[c.mood] }), h('span', { class: 'chip ocio', text: 'Estrés: ' + STRESS_TXT[c.stress].toLowerCase() }),
+          h('span', { class: 'chip salud', text: ENERGY_LABEL[en] }), h('span', { class: 'chip empleo', text: `😴 ${c.sleepH >= 9 ? '9+' : c.sleepH} h · ${SLEEPQ_TXT[c.sleepQ].toLowerCase()}` })),
+        h('p', { class: 'small-note', text: ENERGY_TIP[en] }));
+      if (en === 'baja' && !state.tasks.some(x => x.date === today() && x.cat === 'yo' && !x.done)) card.appendChild(h('div', null, h('button', { type: 'button', class: 'btn yo', id: 'add-me-time', onclick: () => addTask('Un rato para mí: 20 minutos', today(), 'yo', 'liviana', ''), text: '+ Sumar un rato para mí' })));
+      return card;
+    }
+    const segRow = (field, opts, idp) => h('div', { class: 'seg', role: 'group' }, opts.map(([v, lb]) => h('button', { type: 'button', class: 'seg-btn', id: idp + v, 'aria-pressed': String(c[field] === v), onclick: () => setCheckin(field, v), text: lb })));
+    return h('section', { class: 'card', 'aria-labelledby': 'ck-h' }, h('p', { class: 'eyebrow', text: 'Check-in de 30 segundos' }), h('h2', { id: 'ck-h', text: '¿Cómo venís hoy?' }),
+      h('div', { class: 'ck-row' }, h('span', { class: 'lbl', text: 'Ánimo' }),
+        h('div', { class: 'emo-row', role: 'group', 'aria-label': 'Ánimo' }, [1, 2, 3, 4, 5].map(v => h('button', { type: 'button', class: 'emo-btn', id: 'mood-' + v, 'aria-pressed': String(c.mood === v), 'aria-label': MOOD_TXT[v], title: MOOD_TXT[v], onclick: () => setCheckin('mood', v), text: MOOD_EMO[v] })))),
+      h('div', { class: 'ck-row' }, h('span', { class: 'lbl', text: 'Estrés' }), segRow('stress', [[1, 'Tranqui'], [2, 'Algo'], [3, 'Mucho']], 'stress-')),
+      h('div', { class: 'ck-row' }, h('span', { class: 'lbl', text: 'Energía' }),
+        h('div', { class: 'energy-opts compact' }, L.ENERGIES.map(lv => h('button', { type: 'button', class: 'energy-btn ' + lv, id: 'energy-' + lv, 'aria-pressed': String(en === lv), onclick: () => { state.energy = { date: today(), level: lv }; commit(); } }, battery(lv), ENERGY_LABEL[lv])))),
+      h('div', { class: 'ck-row' }, h('span', { class: 'lbl', text: '¿Cuánto dormiste?' }), segRow('sleepH', [[5, '5 o menos'], [6, '6 h'], [7, '7 h'], [8, '8 h'], [9, '9 o más']], 'sleep-')),
+      h('div', { class: 'ck-row' }, h('span', { class: 'lbl', text: '¿Cómo dormiste?' }), segRow('sleepQ', [[1, 'Mal'], [2, 'Más o menos'], [3, 'Bien']], 'sq-')),
+      complete ? h('div', null, h('button', { type: 'button', class: 'btn facu small', id: 'ck-done', onclick: () => { ui.ckEdit = false; render(); }, text: 'Listo' })) : h('p', { class: 'small-note', text: '🔒 Tu ánimo y tu sueño quedan solo en este celu.' }));
+  }
+  function togglePrio(t) {
+    if (!t.prio && state.tasks.filter(x => x.date === t.date && x.prio).length >= 3) { showToast('Ya tenés 3 prioridades. Menos es más 😉'); return; }
+    t.prio = !t.prio; commit();
+  }
+  function prioritiesCard(minimal) {
+    const t = today(), pr = state.tasks.filter(x => x.date === t && x.prio).sort((a, b) => (a.time || '99') < (b.time || '99') ? -1 : 1);
+    return h('section', { class: 'card', 'aria-labelledby': 'prio-h' }, h('p', { class: 'eyebrow', text: minimal ? 'Hoy alcanza con esto' : 'Lo importante' }), h('h2', { id: 'prio-h', text: 'Tus 3 prioridades' }),
+      pr.length ? h('ol', { class: 'timeline' }, pr.map(x => h('li', { class: 'tl-item' + (x.done ? ' done' : '') },
+        h('span', { class: 'tl-dot dot ' + col(x.cat), 'aria-hidden': 'true' }),
+        h('div', { class: 'tl-body' }, h('b', { text: x.text }), h('small', { text: (x.time || 'Sin hora') + ' · ' + CAT_LABEL[x.cat] })),
+        h('button', { type: 'button', class: 'check c-' + col(x.cat), role: 'checkbox', 'aria-checked': String(x.done), 'aria-label': (x.done ? 'Desmarcar: ' : 'Marcar como hecha: ') + x.text, onclick: () => toggleTask(x) }, checkIcon()))))
+        : h('p', { class: 'muted', text: 'Marcá con ☆ hasta 3 cosas importantes de hoy. Lo demás, si sale, sale 😉' }),
+      minimal ? null : h('div', null, h('button', { type: 'button', class: 'btn ghost small', id: 'hard-day', onclick: () => { state.hardDay = t; commit(); window.scrollTo(0, 0); }, text: '🫂 Hoy es un día difícil' })));
+  }
+  function hardDayView() {
+    const out = [h('section', { class: 'card hard-card', 'aria-labelledby': 'hard-h' }, h('p', { class: 'eyebrow', text: 'Modo día difícil' }), h('h2', { id: 'hard-h', text: 'Hoy vamos despacito 🫂' }),
+      h('p', { class: 'muted', text: 'Nada de listas largas. Respirá con el círculo un minuto, y después elegí una sola cosa.' }),
+      h('div', { class: 'breath', 'aria-label': 'Respiración guiada: inhalá cuatro segundos, exhalá seis' }, h('div', { class: 'breath-circle' }), h('span', { class: 'breath-txt in', text: 'Inhalá' }), h('span', { class: 'breath-txt out', text: 'Exhalá' })),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn yo small', onclick: () => addTask('Un rato para mí: 20 minutos', today(), 'yo', 'liviana', ''), text: '+ Un rato para mí' }),
+        h('button', { type: 'button', class: 'btn ghost small', id: 'hard-off', onclick: () => { state.hardDay = ''; commit(); }, text: 'Volver a la vista completa' })))];
+    out.push(prioritiesCard(true));
+    const pc = petTodayCard(); if (pc) out.push(pc);
+    return out;
+  }
   function taskItem(t) {
     const pending = !t.done;
     return h('li', { class: 'task' + (t.done ? ' done' : '') },
-      h('button', { type: 'button', class: 'check c-' + t.cat, role: 'checkbox', 'aria-checked': String(t.done), 'aria-label': (t.done ? 'Desmarcar: ' : 'Marcar como hecha: ') + t.text, onclick: () => toggleTask(t) }, checkIcon()),
+      h('button', { type: 'button', class: 'check c-' + col(t.cat), role: 'checkbox', 'aria-checked': String(t.done), 'aria-label': (t.done ? 'Desmarcar: ' : 'Marcar como hecha: ') + t.text, onclick: () => toggleTask(t) }, checkIcon()),
       h('div', { class: 'task-body' }, h('span', { class: 'task-text', text: t.text }),
-        h('div', { class: 'meta' }, h('span', { class: 'chip ' + t.cat }, h('span', { class: 'dot ' + t.cat }), CAT_LABEL[t.cat]),
+        h('div', { class: 'meta' }, h('span', { class: 'chip ' + col(t.cat) }, h('span', { class: 'dot ' + col(t.cat) }), CAT_LABEL[t.cat]),
           h('span', { class: 'weight-' + t.weight, text: WEIGHT_LABEL[t.weight] }),
           t.time ? h('span', { text: '· ' + t.time }) : null,
           t.carried && pending ? h('span', { text: '· viene de antes' }) : null,
           t.ex ? h('span', { text: '· ejemplo' }) : null)),
       h('div', { class: 'task-actions' },
+        h('button', { type: 'button', class: 'star-btn', 'aria-pressed': String(!!t.prio), 'aria-label': (t.prio ? 'Quitar de prioridades: ' : 'Marcar como prioridad: ') + t.text, onclick: () => togglePrio(t), text: t.prio ? '★' : '☆' }),
         pending ? h('button', { type: 'button', class: 'act-icon', title: 'Pasar a mañana', 'aria-label': 'Pasar al día siguiente: ' + t.text, onclick: () => moveTomorrow(t) }, s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, s('path', { d: 'M5 12h12M13 6l6 6-6 6' }))) : null,
         h('button', { type: 'button', class: 'act-icon', title: 'Borrar', 'aria-label': 'Borrar: ' + t.text, onclick: () => deleteItem('tasks', t, 'Tarea borrada') }, s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, s('path', { d: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13' })))));
   }
@@ -950,9 +1179,25 @@ const Logic = (() => {
       catChooser(f.cat, c => { f.cat = c; keepValues(['task-text', 'task-time'], render); }, 'cat'),
       h('span', { class: 'lbl', text: '¿Cuánta energía te pide?' }),
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Energía que pide' }, L.WEIGHTS.map(w => h('button', { type: 'button', class: 'seg-btn', id: 'w-' + w, 'aria-pressed': String(f.weight === w), onclick: () => { f.weight = w; keepValues(['task-text', 'task-time'], render); } }, WEIGHT_LABEL[w]))),
-      h('div', { class: 'form-row' }, time, h('button', { class: 'btn ' + f.cat, type: 'submit', id: 'add-task-btn', text: '+ Agregar' })));
+      h('div', { class: 'form-row' }, time, h('button', { class: 'btn ' + col(f.cat), type: 'submit', id: 'add-task-btn', text: '+ Agregar' })));
   }
 
+  function weekReportCard(ws) {
+    const r = L.weekReport(state, ws), moodE = r.moodAvg ? MOOD_EMO[Math.round(r.moodAvg)] : '—';
+    let msg = r.done ? `Cumpliste ${r.done} ${r.done === 1 ? 'cosa' : 'cosas'} esta semana.` : 'Semana tranqui de tareas.';
+    if (r.topCat) msg += ` Le dedicaste más a ${CAT_LABEL[r.topCat].toLowerCase()}.`;
+    if (r.sleepAvg && r.sleepAvg < 7) msg += ' Dormiste poquito: ¿probamos acostarnos 30 minutos antes? 😴';
+    else if (r.stressDays >= 3) msg += ' Fue intensa. ¿Ajustamos la semana que viene? 💛';
+    else msg += ' ¡Bien ahí! ✨';
+    return h('section', { class: 'card', 'aria-labelledby': 'rep-h' }, h('p', { class: 'eyebrow', text: 'Resumen' }), h('h2', { id: 'rep-h', text: 'Tu semana en un vistazo' }),
+      h('div', { class: 'tiles' },
+        h('div', { class: 'tile' }, h('b', { text: '✓ ' + r.done }), h('small', { text: 'hechas' })),
+        h('div', { class: 'tile' }, h('b', { text: '🌸 ' + r.flowers }), h('small', { text: 'flores' })),
+        h('div', { class: 'tile' }, h('b', { text: r.sleepAvg ? String(r.sleepAvg).replace('.', ',') + ' h' : '—' }), h('small', { text: 'sueño promedio' })),
+        h('div', { class: 'tile' }, h('b', { text: moodE }), h('small', { text: 'ánimo promedio' })),
+        h('div', { class: 'tile' }, h('b', { text: '📖 ' + r.readMin }), h('small', { text: 'min de lectura' }))),
+      h('div', { class: 'note facu' }, h('p', { text: msg })));
+  }
   function viewSemana() {
     const t = today(), dates = L.weekDates(ui.date), ws = dates[0];
     const days = h('div', { class: 'week' }, dates.map(d => {
@@ -965,6 +1210,7 @@ const Logic = (() => {
     const wg = state.weekGoals.filter(w => w.week === ws);
     const wInput = h('input', { class: 'field', id: 'wgoal-text', type: 'text', maxlength: L.MAX_TEXT, placeholder: 'Ej.: ir dos veces al gym', 'aria-label': 'Nueva meta de la semana' });
     return [
+      weekReportCard(ws),
       h('section', { class: 'card', 'aria-labelledby': 'wk-h' },
         h('div', { class: 'datebar' },
           h('button', { class: 'round-btn', type: 'button', 'aria-label': 'Semana anterior', onclick: () => { ui.date = L.addDays(ws, -7); render(); } }, chev(-1)),
@@ -975,7 +1221,7 @@ const Logic = (() => {
         wg.length ? h('ul', { class: 'steps' }, wg.map(w => h('li', { class: 'step' + (w.done ? ' done' : '') },
           h('button', { type: 'button', class: 'check c-empleo', role: 'checkbox', 'aria-checked': String(w.done), 'aria-label': w.text, onclick: () => {
             w.done = !w.done;
-            if (w.done) { const b = addBloom(w.id, 'empleo', 'flor'); celebrate({ kind: 'meta', cat: 'empleo' }, b); } else removeBlooms(w.id);
+            if (w.done) { const b = addBloom(w.id, 'yo', 'flor'); celebrate({ kind: 'meta', cat: 'yo' }, b); } else removeBlooms(w.id);
             commit();
           } }, checkIcon()),
           h('span', { class: 'spacer', text: w.text + (w.ex ? ' (ejemplo)' : '') }),
@@ -985,7 +1231,7 @@ const Logic = (() => {
           wInput, h('button', { class: 'btn empleo', type: 'submit', text: '+ Sumar' }))),
       h('section', { class: 'card', 'aria-labelledby': 'sum-h' }, h('p', { class: 'eyebrow', text: 'Tu semana en flores' }),
         h('h2', { id: 'sum-h', text: sum.total === 1 ? '1 logro esta semana' : `${sum.total} logros esta semana` }),
-        h('div', { class: 'bars' }, L.CATS.map(c => h('div', { class: 'bar-row' }, h('span', null, h('span', { class: 'dot ' + c }), ' ' + CAT_LABEL[c]), bar(sum.byCat[c] / max * 100, c), h('span', { class: 'num', text: String(sum.byCat[c]) }))))),
+        h('div', { class: 'bars' }, L.CATS.map(c => h('div', { class: 'bar-row' }, h('span', null, h('span', { class: 'dot ' + col(c) }), ' ' + CAT_LABEL[c]), bar(sum.byCat[c] / max * 100, col(c)), h('span', { class: 'num', text: String(sum.byCat[c]) }))))),
     ];
   }
 
@@ -993,7 +1239,7 @@ const Logic = (() => {
     const t = today();
     const bal = L.dayBalance(state, t);
     const minor = state.profile.age > 0 && state.profile.age < 18;
-    const nums = state.showNumbers && !minor;
+    const nums = state.calorias && !minor;
     const scale = Math.max(bal.used, bal.eaten, 1);
     const hr = new Date().getHours();
     let msg;
@@ -1029,7 +1275,7 @@ const Logic = (() => {
 
     const menu = minor ? null : ui.menu;
     return [
-      minor ? h('section', { class: 'card' }, h('p', { class: 'eyebrow', text: 'Tu energía de hoy' }), h('h2', { text: 'Comé rico y variado 💛' }),
+      !nums && !minor ? null : minor ? h('section', { class: 'card' }, h('p', { class: 'eyebrow', text: 'Tu energía de hoy' }), h('h2', { text: 'Comé rico y variado 💛' }),
         h('p', { class: 'muted', text: 'A tu edad la energía que necesitás depende de cómo estás creciendo, así que no hacemos cuentas de calorías. Si tenés dudas, lo mejor es hablarlo con una profesional de la salud.' })) :
       h('section', { class: 'card', 'aria-labelledby': 'bal-h' }, h('p', { class: 'eyebrow', text: 'Tu energía de hoy' }), h('h2', { id: 'bal-h', text: 'Lo que comiste y lo que usó tu cuerpo' }),
         h('div', { class: 'balance' },
@@ -1046,8 +1292,8 @@ const Logic = (() => {
         search,
         h('div', { class: 'results' }, results.length ? results.map(f => h('button', { type: 'button', class: 'food-pick', 'aria-label': `Agregar ${f.name}, ${f.portion}`, onclick: () => { if (addMeal(f.name, f.kcal, ui.mealSel)) { commit(); showToast(`Anotaste: ${f.name} (${MEAL_LABEL[ui.mealSel].toLowerCase()})`); } } },
           h('span', { text: f.name }), h('small', { text: f.portion + (nums ? ' · ' + f.kcal + ' kcal' : '') }))) : h('p', { class: 'small-note', text: 'No está en la lista. Cargala abajo.' })),
-        h('form', { class: 'form-row', onsubmit: e => { e.preventDefault(); if (addMeal(customName.value, customKcal.value === '' ? NaN : Number(customKcal.value), ui.mealSel)) commit(); else showToast('Poné un nombre y las calorías (entre 0 y 3000).'); } },
-          customName, customKcal, h('button', { class: 'btn comida', type: 'submit', text: '+ Anotar' })),
+        h('form', { class: 'form-row', onsubmit: e => { e.preventDefault(); if (addMeal(customName.value, !nums ? 0 : customKcal.value === '' ? NaN : Number(customKcal.value), ui.mealSel)) commit(); else showToast(nums ? 'Poné un nombre y las calorías (entre 0 y 3000).' : 'Poné qué comiste.'); } },
+          customName, nums ? customKcal : null, h('button', { class: 'btn comida', type: 'submit', text: '+ Anotar' })),
         byMeal.length ? byMeal.map(g => h('div', null, h('p', { class: 'lbl', text: MEAL_LABEL[g.m] + (nums ? ' · ' + g.items.reduce((a, x) => a + x.kcal, 0) + ' kcal' : '') }),
           h('ul', { class: 'food-list' }, g.items.map(m => h('li', { class: 'food-item' }, h('span', { class: 'spacer', text: m.name + (m.ex ? ' (ejemplo)' : '') }), nums ? h('span', { class: 'num', text: m.kcal + ' kcal' }) : null,
             h('button', { type: 'button', class: 'tiny-btn', 'aria-label': 'Quitar ' + m.name, onclick: () => deleteItem('meals', m, 'Comida quitada'), text: 'Quitar' })))))) :
@@ -1061,7 +1307,7 @@ const Logic = (() => {
           h('ul', null, groupItems(menu.meals[mk].items).map(g => h('li', { text: (g.n > 1 ? g.n + ' × ' : '') + g.f.name + ' (' + g.f.portion + ')' }))))),
           nums ? h('p', { class: 'small-note', text: `Total ≈ ${menu.total} kcal.` }) : null) : null),
 
-      h('section', { class: 'card', 'aria-labelledby': 'act-h' }, h('p', { class: 'eyebrow', text: 'Movimiento' }), h('h2', { id: 'act-h', text: 'Lo que gastaste moviéndote' }),
+      h('section', { class: 'card', 'aria-labelledby': 'act-h' }, h('p', { class: 'eyebrow', text: 'Movimiento' }), h('h2', { id: 'act-h', text: nums ? 'Lo que gastaste moviéndote' : 'Movimiento de hoy' }),
         h('div', { class: 'results' }, L.ACTIVITIES.map(a => h('button', { type: 'button', class: 'food-pick act-pick', 'aria-pressed': String(ui.actSel === a.id), onclick: () => { ui.actSel = a.id; keepValues(['act-min'], render); } }, h('span', { text: a.name })))),
         h('form', { class: 'form-row', onsubmit: e => {
           e.preventDefault(); const m = Math.round(Number(minutes.value));
@@ -1091,10 +1337,10 @@ const Logic = (() => {
       if (g.due) { const n = L.daysBetween(t, g.due); daysLeft = n > 1 ? `Faltan ${n} días` : n === 1 ? 'Falta 1 día' : n === 0 ? '¡Es hoy!' : 'La fecha pasó: ponete otra, sin culpa'; }
       return h('article', { class: 'goal' },
         h('div', { class: 'goal-head' }, gr, h('div', { class: 'spacer' }, h('h3', { text: g.text }),
-          h('div', { class: 'meta' }, h('span', { class: 'chip ' + g.cat }, h('span', { class: 'dot ' + g.cat }), CAT_LABEL[g.cat]), h('span', { text: `${p.done} de ${p.total} pasos` }),
+          h('div', { class: 'meta' }, h('span', { class: 'chip ' + col(g.cat) }, h('span', { class: 'dot ' + col(g.cat) }), CAT_LABEL[g.cat]), h('span', { text: `${p.done} de ${p.total} pasos` }),
             daysLeft ? h('span', { text: '· ' + daysLeft }) : null, g.ex ? h('span', { text: '· ejemplo' }) : null))),
         g.steps.length ? h('ul', { class: 'steps' }, g.steps.map(st => h('li', { class: 'step' + (st.done ? ' done' : '') },
-          h('button', { type: 'button', class: 'check c-' + g.cat, role: 'checkbox', 'aria-checked': String(st.done), 'aria-label': st.text, onclick: () => {
+          h('button', { type: 'button', class: 'check c-' + col(g.cat), role: 'checkbox', 'aria-checked': String(st.done), 'aria-label': st.text, onclick: () => {
             st.done = !st.done;
             if (st.done) { const b = addBloom(st.id, g.cat, 'arbol'); celebrate({ kind: 'meta', cat: g.cat }, b); } else removeBlooms(st.id);
             commit();
@@ -1123,6 +1369,7 @@ const Logic = (() => {
         catChooser(gf.cat, c => { gf.cat = c; keepValues(['goal-text', 'goal-due'], render); }, 'gcat'),
         h('label', { class: 'lbl', for: 'goal-due', text: 'Fecha objetivo (opcional)' }),
         h('div', { class: 'form-row' }, due, h('button', { class: 'btn facu', type: 'submit', text: '🌱 Plantar sueño' }))),
+      h('div', null, h('button', { type: 'button', class: 'btn salud', id: 'open-jardin', onclick: () => switchTab('jardin'), text: '🌷 Ver mi jardín' })),
     ];
   }
 
@@ -1138,8 +1385,160 @@ const Logic = (() => {
       h('div', { class: 'row' },
         h('div', { class: 'note salud spacer' }, h('p', null, h('strong', { text: String(flowers) }), flowers === 1 ? ' flor: cada cosa hecha florece.' : ' flores: cada cosa hecha florece.')),
         h('div', { class: 'note facu spacer' }, h('p', null, h('strong', { text: String(steps) }), steps === 1 ? ' paso hacia tus sueños.' : ' pasos hacia tus sueños.'))),
-      h('div', { class: 'row' }, L.CATS.map(c => h('span', { class: 'chip ' + c }, h('span', { class: 'dot ' + c }), CAT_LABEL[c]))),
+      h('div', { class: 'row' }, L.CATS.map(c => h('span', { class: 'chip ' + col(c) }, h('span', { class: 'dot ' + col(c) }), CAT_LABEL[c]))),
       h('p', { class: 'muted', text: 'Acá nada se marchita. Si un día no hacés nada, el jardín te espera igual.' }))];
+  }
+
+  // ---- Cuerpo: ciclo, descanso y comida ----
+  const SYMPTOM_TXT = { colicos: 'Cólicos', hinchazon: 'Hinchazón', dolor_cabeza: 'Dolor de cabeza', sensibilidad: 'Sensibilidad', acne: 'Granitos', antojos: 'Antojos', cansancio: 'Cansancio', flujo_abundante: 'Flujo abundante' };
+  function fmtShort(d) { return (+d.slice(8)) + '/' + (+d.slice(5, 7)); }
+  function addCycleStart(d) {
+    if (!L.isDateStr(d) || d > today()) { showToast('Elegí una fecha válida (hasta hoy).'); return; }
+    if (state.cycle.starts.includes(d)) { showToast('Esa fecha ya está anotada.'); return; }
+    state.cycle.starts = [...state.cycle.starts, d].sort().slice(-36); commit(); showToast('Anotado 🩸 Cuidate mucho.');
+  }
+  function cycleCalendar(monthOffset) {
+    const t = today(), base = new Date(+t.slice(0, 4), +t.slice(5, 7) - 1 + monthOffset, 1);
+    const y = base.getFullYear(), m = base.getMonth(), first = L.dateToStr(base), days = new Date(y, m + 1, 0).getDate();
+    const cy = state.cycle, st = L.cycleStats(cy), pl = cy.periodLen;
+    const per = new Set(), pred = new Set(), ov = new Set();
+    for (const s0 of cy.starts) for (let i = 0; i < pl; i++) per.add(L.addDays(s0, i));
+    const last = cy.starts[cy.starts.length - 1];
+    if (last) for (let k = 1; k <= 3; k++) {
+      const ns = L.addDays(last, st.len * k);
+      for (let i = 0; i < pl; i++) { const d = L.addDays(ns, i); if (!per.has(d)) pred.add(d); }
+      const o = L.addDays(ns, -14); for (let i = -1; i <= 1; i++) ov.add(L.addDays(o, i));
+    }
+    if (last) { const o = L.addDays(last, st.len - 14); for (let i = -1; i <= 1; i++) ov.add(L.addDays(o, i)); }
+    const cells = ['lu', 'ma', 'mi', 'ju', 'vi', 'sá', 'do'].map(x => h('span', { class: 'dow', text: x }));
+    const lead = (base.getDay() + 6) % 7;
+    for (let i = 0; i < lead; i++) cells.push(h('span'));
+    for (let d = 1; d <= days; d++) {
+      const ds = L.addDays(first, d - 1);
+      const cls = 'cd' + (per.has(ds) ? ' per' : pred.has(ds) ? ' pred' : ov.has(ds) ? ' ov' : '') + (ds === t ? ' hoy' : '');
+      cells.push(h('span', { class: cls, text: String(d) }));
+    }
+    return h('div', { class: 'stack', style: null },
+      h('div', { class: 'datebar' }, h('button', { class: 'round-btn', type: 'button', 'aria-label': 'Mes anterior', onclick: () => { ui.cyMonth = (ui.cyMonth || 0) - 1; render(); } }, chev(-1)),
+        h('h3', { text: MONTHS[m].charAt(0).toUpperCase() + MONTHS[m].slice(1) + ' ' + y }),
+        h('button', { class: 'round-btn', type: 'button', 'aria-label': 'Mes siguiente', onclick: () => { ui.cyMonth = (ui.cyMonth || 0) + 1; render(); } }, chev(1))),
+      h('div', { class: 'cal', role: 'img', 'aria-label': 'Calendario del ciclo' }, cells),
+      h('div', { class: 'cal-legend' }, h('span', null, h('i', { class: 'lg per' }), 'Período'), h('span', null, h('i', { class: 'lg pred' }), 'Período previsto'), h('span', null, h('i', { class: 'lg ov' }), 'Días fértiles aprox.')));
+  }
+  function cicloSection() {
+    const t = today(), cy = state.cycle, out = [];
+    const dateIn = h('input', { class: 'field', id: 'cy-date', type: 'date', max: t, 'aria-label': 'Fecha de inicio del período' });
+    if (!cy.starts.length) {
+      out.push(h('section', { class: 'card', 'aria-labelledby': 'cy-h' }, h('p', { class: 'eyebrow', text: 'Tu ciclo' }), h('h2', { id: 'cy-h', text: '¿Cuándo empezó tu último período?' }),
+        h('p', { class: 'muted', text: 'Con eso calculo tus fases y te sugiero cuándo ir a full y cuándo bajar un cambio.' }),
+        h('form', { class: 'form-row', onsubmit: e => { e.preventDefault(); addCycleStart(dateIn.value); } }, dateIn, h('button', { class: 'btn ocio', type: 'submit', id: 'cy-save', text: 'Guardar' })),
+        h('p', { class: 'small-note', text: '🔒 Tu ciclo queda solo en este celu: no se sube a la nube.' })));
+      return out;
+    }
+    const info = L.cycleInfo(cy, t), ph = L.PHASE_INFO[info.phase], st = L.cycleStats(cy);
+    const next = info.phase === 'esperando' ? 'Tu período podría llegar en estos días.' : `Próximo período: en ${info.daysToNext} ${info.daysToNext === 1 ? 'día' : 'días'} (${fmtShort(info.nextStart)}).`;
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'ph-h' },
+      h('div', { class: 'phase-card' }, h('div', { class: 'phase-emoji', 'aria-hidden': 'true', text: ph.emoji }),
+        h('div', null, h('p', { class: 'eyebrow', text: `Día ${info.day} de ~${info.len}` }), h('h2', { id: 'ph-h', text: ph.nombre }), h('p', { class: 'muted', text: next }))),
+      h('div', { class: 'note ocio' }, h('p', { text: ph.tip })),
+      h('div', { class: 'row' }, cy.starts.includes(t) ? h('span', { class: 'chip ocio', text: '🩸 Anotado hoy' }) : h('button', { type: 'button', class: 'btn ocio', id: 'cy-today', onclick: () => addCycleStart(t), text: '🩸 Me vino hoy' })),
+      h('form', { class: 'form-row', onsubmit: e => { e.preventDefault(); addCycleStart(dateIn.value); } }, dateIn, h('button', { class: 'btn ghost small', type: 'submit', text: 'Anotar otra fecha' })),
+      h('p', { class: 'small-note', text: st.samples ? `Calculado con tus últimos ${st.samples + 1} períodos.` : 'Por ahora uso un ciclo de 28 días; con más registros se ajusta a vos.' })));
+    out.push(h('section', { class: 'card' }, cycleCalendar(ui.cyMonth || 0)));
+    const sy = (cy.symptoms.find(x => x.date === t) || { s: [] }).s;
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'sy-h' }, h('p', { class: 'eyebrow', text: 'Hoy' }), h('h2', { id: 'sy-h', text: '¿Cómo se siente tu cuerpo?' }),
+      h('div', { class: 'seg', role: 'group', 'aria-label': 'Síntomas' }, L.SYMPTOMS.map(k => h('button', { type: 'button', class: 'seg-btn ocio', id: 'sy-' + k, 'aria-pressed': String(sy.includes(k)), onclick: () => {
+        let e = cy.symptoms.find(x => x.date === t); if (!e) { e = { date: t, s: [] }; cy.symptoms.push(e); if (cy.symptoms.length > 400) cy.symptoms = cy.symptoms.slice(-400); }
+        e.s = e.s.includes(k) ? e.s.filter(x => x !== k) : e.s.concat(k); if (!e.s.length) cy.symptoms = cy.symptoms.filter(x => x !== e); commit();
+      }, text: SYMPTOM_TXT[k] })))));
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'cyh-h' }, h('p', { class: 'eyebrow', text: 'Historial' }), h('h2', { id: 'cyh-h', text: 'Tus últimos períodos' }),
+      h('ul', { class: 'food-list' }, cy.starts.slice(-6).reverse().map(d => h('li', { class: 'food-item' }, h('span', { class: 'spacer', text: prettyDate(d) }),
+        h('button', { type: 'button', class: 'tiny-btn', 'aria-label': 'Quitar ' + prettyDate(d), onclick: () => { cy.starts = cy.starts.filter(x => x !== d); commit(); showToast('Fecha quitada', () => { cy.starts = [...cy.starts, d].sort(); commit(); }); }, text: 'Quitar' })))),
+      h('p', { class: 'small-note', text: 'Es una estimación aproximada: cada cuerpo es distinto. No sirve como método anticonceptivo ni como diagnóstico. 🔒 Solo en este celu.' })));
+    return out;
+  }
+  function descansoSection() {
+    const t = today(), dias = Array.from({ length: 14 }, (_, i) => L.addDays(t, i - 13));
+    const ck = dias.map(d => state.checkins.find(c => c.date === d) || null);
+    const W = 320, H = 150, top = 14, bot = 34, bw = W / 14, sc = (H - top - bot) / 10;
+    const svg = s('svg', { class: 'sleep-chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Horas de sueño de las últimas dos semanas' });
+    const gy = H - bot - 8 * sc; svg.appendChild(s('line', { class: 'goal', x1: 0, x2: W, y1: gy.toFixed(1), y2: gy.toFixed(1) }));
+    dias.forEach((d, i) => {
+      const c = ck[i], x = i * bw + bw * 0.2, w = bw * 0.6;
+      if (c && c.sleepH) { const hh = c.sleepH * sc; svg.appendChild(s('rect', { class: 'bar-s', x: x.toFixed(1), y: (H - bot - hh).toFixed(1), width: w.toFixed(1), height: hh.toFixed(1), rx: 3 })); }
+      svg.appendChild(s('text', { class: 'ax', x: (x + w / 2).toFixed(1), y: H - bot + 14, 'text-anchor': 'middle' }, c && c.mood ? MOOD_EMO[c.mood] : '·'));
+      svg.appendChild(s('text', { class: 'ax', x: (x + w / 2).toFixed(1), y: H - 4, 'text-anchor': 'middle' }, DOW[L.weekday(d)].charAt(0)));
+    });
+    const hs = ck.filter(c => c && c.sleepH).map(c => c.sleepH), avg = hs.length ? hs.reduce((a, b) => a + b, 0) / hs.length : 0;
+    const tip = !hs.length ? 'Completá el check-in de Hoy y acá vas a ver cómo dormís y cómo te sentís.' : avg < 7 ? `Promedio: ${avg.toFixed(1).replace('.', ',')} h. Probá acostarte 30 minutos antes y dejar el celu lejos de la cama 😴` : `Promedio: ${avg.toFixed(1).replace('.', ',')} h. ¡Muy bien! Tu cuerpo te lo agradece 💤`;
+    return [h('section', { class: 'card', 'aria-labelledby': 'sl-h' }, h('p', { class: 'eyebrow', text: 'Últimas 2 semanas' }), h('h2', { id: 'sl-h', text: 'Sueño y ánimo' }), svg,
+      h('p', { class: 'small-note', text: 'Barras: horas dormidas (línea: 8 h). Caritas: tu ánimo de ese día.' }), h('div', { class: 'note empleo' }, h('p', { text: tip }))),
+      checkinCard()];
+  }
+  function viewCuerpo() {
+    const sub = ui.cuerpoSub || 'ciclo';
+    const tabs = h('div', { class: 'seg', role: 'group', 'aria-label': 'Sección' }, [['ciclo', '🌙 Ciclo'], ['descanso', '😴 Descanso'], ['comida', '🥗 Comida']].map(([k, lb]) =>
+      h('button', { type: 'button', class: 'seg-btn', id: 'sub-' + k, 'aria-pressed': String(sub === k), onclick: () => { ui.cuerpoSub = k; render(); }, text: lb })));
+    const body = sub === 'ciclo' ? cicloSection() : sub === 'descanso' ? descansoSection() : viewComida();
+    return [tabs].concat(body.filter(Boolean));
+  }
+
+  // ---- Libros ----
+  const TIPO_TXT = { todos: 'Todos', autoayuda: 'Autoayuda', novela: 'Novela', cuentos: 'Cuentos', ensayo: 'Ensayo', poesia: 'Poesía', grafica: 'Novela gráfica' };
+  const ANIMO_TXT = { bajon: '🥺 Bajón', ansiosa: '😰 Ansiosa', motivada: '🔥 Motivada', tranquila: '😌 Tranquila', curiosa: '🤓 Curiosa', romantica: '💘 Romántica' };
+  const ESTADO_TXT = { leyendo: 'Leyendo', quiero: 'Quiero leer', leido: 'Leídos' };
+  function bookEntry(id) { return state.reading.list.find(b => b.id === id) || null; }
+  function setBook(book, estado) {
+    let e = bookEntry(book.id);
+    if (!e) { if (state.reading.list.length >= 300) { showToast('Tu biblioteca está llena. Quitá alguno.'); return; } e = { id: book.id, titulo: book.titulo, autor: book.autor, estado }; state.reading.list.push(e); }
+    const was = e.estado; e.estado = estado;
+    if (estado === 'leido' && was !== 'leido') { const b = addBloom('lib' + (/^b\d{2}$/.test(e.id) ? e.id : e.id.slice(0, 12)) + 'x', 'yo', 'flor'); celebrate({ cat: 'yo', tag: 'lectura' }, b); }
+    commit();
+  }
+  function logReading(min) {
+    const t = today(); state.reading.log.push({ date: t, min }); if (state.reading.log.length > 400) state.reading.log = state.reading.log.slice(-400);
+    const b = addBloom(L.uid(), 'yo', 'flor'); celebrate({ cat: 'yo', tag: 'lectura' }, b); commit();
+  }
+  function viewLibros() {
+    const lb = ui.libros || (ui.libros = { animo: null, min: 15, tipo: 'todos', seed: Math.floor(Date.now() / 86400000), shelf: 'leyendo' });
+    const animo = lb.animo || L.readingMoodFromCheckin(todayCheckin());
+    const leidos = state.reading.list.filter(b => b.estado === 'leido').map(b => b.id);
+    const recs = L.recommendBooks({ animo, minutos: lb.min, tipo: lb.tipo, excluir: leidos, seed: lb.seed });
+    const chips = (items, cur, onPick, idp) => h('div', { class: 'seg', role: 'group' }, items.map(([k, txt]) => h('button', { type: 'button', class: 'seg-btn yo', id: idp + k, 'aria-pressed': String(cur === k), onclick: () => onPick(k), text: txt })));
+    const out = [];
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'lib-h' }, h('p', { class: 'eyebrow', text: 'Lectura' }), h('h2', { id: 'lib-h', text: '¿Qué leo hoy? 📚' }),
+      h('span', { class: 'lbl', text: '¿Cómo estás?' + (lb.animo ? '' : ' (según tu check-in)') }), chips(L.BOOK_ANIMOS.map(a => [a, ANIMO_TXT[a]]), animo, k => { lb.animo = k; render(); }, 'an-'),
+      h('span', { class: 'lbl', text: '¿Cuánto tiempo tenés?' }), chips([[10, '5-10 min'], [20, '15-30 min'], [45, 'Más de 30']], lb.min, k => { lb.min = k; render(); }, 'min-'),
+      h('span', { class: 'lbl', text: 'Tipo' }), chips(['todos'].concat(L.BOOK_TIPOS).map(k => [k, TIPO_TXT[k]]), lb.tipo, k => { lb.tipo = k; render(); }, 'tipo-'),
+      h('div', { class: 'stack', style: null }, recs.map(b => { const e = bookEntry(b.id); return h('article', { class: 'book' },
+        h('h3', { text: b.titulo }), h('p', { class: 'by', text: b.autor + ' · ' + TIPO_TXT[b.tipo] + (b.corto ? ' · ideal en ratitos' : '') }), h('p', { text: b.porque }),
+        e ? h('span', { class: 'chip yo', text: '✓ En tu biblioteca: ' + ESTADO_TXT[e.estado].toLowerCase() }) :
+          h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn yo small', id: 'want-' + b.id, onclick: () => { setBook(b, 'quiero'); showToast('Sumado a "Quiero leer" 📚'); }, text: '+ Quiero leerlo' }),
+            h('button', { type: 'button', class: 'btn ghost small', onclick: () => { setBook(b, 'leyendo'); showToast('¡A leer! 📖'); }, text: 'Lo estoy leyendo' }))); })),
+      h('div', null, h('button', { type: 'button', class: 'btn ghost small', id: 'more-books', onclick: () => { lb.seed++; render(); }, text: '🎲 Otras sugerencias' }))));
+    const wk = L.weekReadingMinutes(state, today()), goal = state.reading.goal, pct = Math.min(100, Math.round(wk / goal * 100));
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'reto-h' }, h('p', { class: 'eyebrow', text: 'Mi reto de lectura' }), h('h2', { id: 'reto-h', text: `${wk} de ${goal} minutos esta semana` }),
+      bar(pct, 'yo'), wk >= goal ? h('div', { class: 'note yo' }, h('p', { text: '¡Reto cumplido! Sos una lectora imparable 🏆' })) : null,
+      h('span', { class: 'lbl', text: 'Hoy leí…' }), h('div', { class: 'row' }, [5, 15, 30].map(m => h('button', { type: 'button', class: 'btn yo small', id: 'read-' + m, onclick: () => logReading(m), text: `📖 ${m} min` }))),
+      h('span', { class: 'lbl', text: 'Mi meta semanal' }), chips([[30, '30 min'], [60, '1 h'], [120, '2 h'], [180, '3 h']], goal, k => { state.reading.goal = k; commit(); }, 'goal-')));
+    const shelf = lb.shelf, items = state.reading.list.filter(b => b.estado === shelf);
+    const tIn = h('input', { class: 'field', id: 'book-title', type: 'text', maxlength: 80, placeholder: 'Título', 'aria-label': 'Título del libro' });
+    const aIn = h('input', { class: 'field', id: 'book-author', type: 'text', maxlength: 60, placeholder: 'Autora o autor (opcional)', 'aria-label': 'Autor' });
+    out.push(h('section', { class: 'card', 'aria-labelledby': 'bib-h' }, h('p', { class: 'eyebrow', text: 'Mi biblioteca' }), h('h2', { id: 'bib-h', text: ESTADO_TXT[shelf] }),
+      chips(['leyendo', 'quiero', 'leido'].map(k => [k, `${ESTADO_TXT[k]} (${state.reading.list.filter(b => b.estado === k).length})`]), shelf, k => { lb.shelf = k; render(); }, 'shelf-'),
+      items.length ? h('ul', { class: 'food-list' }, items.map(b => h('li', { class: 'food-item' }, h('span', { class: 'spacer', text: b.titulo + (b.autor ? ' — ' + b.autor : '') }),
+        b.estado === 'quiero' ? h('button', { type: 'button', class: 'tiny-btn', onclick: () => setBook(b, 'leyendo'), text: 'Empezar' }) : null,
+        b.estado === 'leyendo' ? h('button', { type: 'button', class: 'tiny-btn', onclick: () => setBook(b, 'leido'), text: '✓ Terminé' }) : null,
+        h('button', { type: 'button', class: 'tiny-btn', 'aria-label': 'Quitar ' + b.titulo, onclick: () => deleteItem2(b), text: 'Quitar' }))))
+        : h('p', { class: 'empty', text: shelf === 'leido' ? 'Cuando termines un libro, aparece acá con su flor 🌸' : 'Nada por acá todavía.' }),
+      h('form', { class: 'form-row', onsubmit: e => { e.preventDefault(); const ti = L.cleanText(tIn.value, 80); if (!ti) { tIn.focus(); return; } setBook({ id: L.uid(), titulo: ti, autor: L.cleanText(aIn.value, 60) }, shelf); } },
+        tIn, aIn, h('button', { class: 'btn yo small', type: 'submit', text: '+ Sumar' })),
+      h('p', { class: 'small-note', text: 'Sugerencias de libros conocidos con edición en castellano. Bonita no incluye el texto: buscalos en tu librería o biblioteca favorita.' })));
+    return out;
+  }
+  function deleteItem2(b) {
+    const list = state.reading.list, i = list.indexOf(b); if (i < 0) return;
+    list.splice(i, 1); showToast('Libro quitado', () => { state.reading.list.splice(Math.min(i, state.reading.list.length), 0, b); commit(); }); commit();
   }
 
   // ---- Tiempo en el celu (app de Android) ----
@@ -1190,7 +1589,7 @@ const Logic = (() => {
     const had = state.blooms.some(b => b.src === src);
     const sy = c.dias[y] ? L.summarizeUso(c.dias[y], state.appCats) : null;
     const wins = !!(sy && sy.total >= 30 * 60000 && sy.prod > sy.ocio);
-    if (wins && !had) { state.blooms.push({ id: L.uid(), src, date: y, cat: 'facu', kind: 'flor', ex: false }); if (announce) showToast('¡Ayer ganó lo productivo! Te ganaste una flor 🌸'); }
+    if (wins && !had) { state.blooms.push({ id: L.uid(), src, date: y, cat: 'estudio', kind: 'flor', ex: false }); if (announce) showToast('¡Ayer ganó lo productivo! Te ganaste una flor 🌸'); }
     if (!wins && had) removeBlooms(src);
     commit();
   }
@@ -1629,9 +2028,71 @@ const Logic = (() => {
       h('p', { class: 'mood-msg', text: f.msg }),
       bajon ? h('p', { class: 'muted', text: 'Si te sentís así muy seguido, hablarlo con alguien de confianza ayuda un montón 💛' }) : null,
       h('div', { class: 'row', style: null }, input, pick('📸 Otra foto', 'ocio'),
-        bajon ? h('button', { type: 'button', class: 'btn salud', onclick: () => { addTask('Un rato para mí: 20 minutos', today(), 'ocio', 'liviana', ''); showToast('Listo: te agendé un rato para vos 💛'); }, text: '+ Un rato para mí' }) : null),
+        bajon ? h('button', { type: 'button', class: 'btn salud', onclick: () => { addTask('Un rato para mí: 20 minutos', today(), 'yo', 'liviana', ''); showToast('Listo: te agendé un rato para vos 💛'); }, text: '+ Un rato para mí' }) : null),
       h('p', { class: 'small-note', text: 'Es una lectura automática y puede equivocarse. Vos sabés mejor que nadie cómo estás.' })));
     return out;
+  }
+
+  // ---- Privacidad: PIN y exportar ----
+  const PIN_KEY = 'bonita.pin';
+  const toHex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+  const fromHex = hx => new Uint8Array(hx.match(/../g).map(x => parseInt(x, 16)));
+  async function pinHash(pin, saltHex, iters) {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return toHex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromHex(saltHex), iterations: iters }, key, 256));
+  }
+  function pinStored() {
+    try { const p = JSON.parse(lsGet(PIN_KEY) || 'null'); return p && /^[0-9a-f]{32}$/.test(p.s) && /^[0-9a-f]{64}$/.test(p.h) && p.i >= 100000 && p.i <= 1000000 ? p : null; } catch (e) { return null; }
+  }
+  async function pinSet(pin) { const s0 = toHex(crypto.getRandomValues(new Uint8Array(16))), it = 210000; lsSet(PIN_KEY, JSON.stringify({ s: s0, h: await pinHash(pin, s0, it), i: it })); }
+  async function pinCheck(pin) { const p = pinStored(); if (!p) return true; const hh = await pinHash(pin, p.s, p.i); let d = 0; for (let i = 0; i < hh.length; i++) d |= hh.charCodeAt(i) ^ p.h.charCodeAt(i); return d === 0; }
+  const PIN_RE = /^\d{4,6}$/;
+  let locked = !!pinStored(), lockFails = 0, lockUntil = 0, hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+    else if (pinStored() && hiddenAt && Date.now() - hiddenAt > 5 * 60000) { locked = true; renderOverlays(); }
+  });
+  function lockScreen() {
+    const inp = h('input', { class: 'field pin-field', id: 'pin-in', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'off', 'aria-label': 'PIN' });
+    const wait = Math.max(0, Math.ceil((lockUntil - Date.now()) / 1000));
+    const box = h('form', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'lock-h', onsubmit: async e => {
+      e.preventDefault();
+      if (Date.now() < lockUntil) return;
+      if (await pinCheck(inp.value)) { locked = false; lockFails = 0; ui.lockMsg = ''; renderOverlays(); render(); return; }
+      lockFails++; if (lockFails >= 5) { lockUntil = Date.now() + 30000; lockFails = 0; ui.lockMsg = 'Demasiados intentos. Esperá 30 segundos.'; setTimeout(renderOverlays, 30500); }
+      else ui.lockMsg = 'PIN incorrecto.';
+      renderOverlays();
+    } },
+      h('h2', { id: 'lock-h', text: '🔒 Bonita está bloqueada' }), h('p', { class: 'muted', text: 'Ingresá tu PIN para entrar.' }), inp,
+      ui.lockMsg ? h('p', { class: 'err', role: 'alert', text: wait ? `Demasiados intentos. Esperá ${wait} segundos.` : ui.lockMsg }) : null,
+      h('button', { class: 'btn ocio', type: 'submit', id: 'pin-go', text: 'Entrar' }),
+      ui.confirm === '__forgot' ? h('div', { class: 'note ocio' }, h('p', { text: 'Para entrar sin PIN hay que borrar todos los datos de este celu (si tenés cuenta, lo que está en la nube vuelve al entrar). ¿Borrar?' }),
+        h('button', { class: 'btn ocio small', type: 'button', onclick: async () => { try { localStorage.clear(); } catch (e) { /* nada */ } try { await Media.clear(); } catch (e) { /* nada */ } location.reload(); }, text: 'Sí, borrar y entrar' }),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ui.confirm = null; renderOverlays(); }, text: 'Cancelar' }))
+        : h('button', { class: 'link-btn', type: 'button', onclick: () => { ui.confirm = '__forgot'; renderOverlays(); }, text: 'Me olvidé el PIN' }));
+    setTimeout(() => { const el = document.getElementById('pin-in'); if (el) el.focus(); }, 30);
+    return h('div', { class: 'lock' }, box);
+  }
+  function pinSettings() {
+    const on = !!pinStored();
+    const a = h('input', { class: 'field pin-field', id: 'pin-new', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'new-password', placeholder: on ? 'PIN actual' : 'PIN (4 a 6 números)', 'aria-label': on ? 'PIN actual' : 'Nuevo PIN' });
+    const b = h('input', { class: 'field pin-field', id: 'pin-new2', type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'new-password', placeholder: 'Repetilo', 'aria-label': 'Repetir PIN' });
+    return h('form', { class: 'add-form', onsubmit: async e => {
+      e.preventDefault();
+      if (on) { if (await pinCheck(a.value)) { lsDel(PIN_KEY); showToast('Bloqueo desactivado'); renderOverlays(); } else showToast('PIN incorrecto'); return; }
+      if (!PIN_RE.test(a.value)) { showToast('El PIN tiene que tener de 4 a 6 números.'); return; }
+      if (a.value !== b.value) { showToast('Los PIN no coinciden.'); return; }
+      await pinSet(a.value); showToast('Bloqueo activado 🔒'); renderOverlays();
+    } }, h('h3', { text: '🔒 Bloqueo con PIN' }),
+      h('p', { class: 'small-note', text: on ? 'Bonita pide el PIN al abrirse y después de 5 minutos sin usarla.' : 'Pide un PIN al abrir Bonita. Si te lo olvidás, vas a tener que borrar los datos de este celu para entrar.' }),
+      h('div', { class: 'form-row' }, a, on ? null : b, h('button', { class: 'btn ghost small', type: 'submit', id: 'pin-save', text: on ? 'Desactivar' : 'Activar' })));
+  }
+  function exportData() {
+    const data = JSON.stringify({ app: 'Bonita', exportado: new Date().toISOString(), nota: 'Las fotos y videos del compañero no se incluyen.', datos: state }, null, 2);
+    const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = 'bonita-datos-' + today() + '.json';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+    showToast('Descargando tus datos ⬇️');
   }
 
   // ---- Capas ----
@@ -1639,6 +2100,7 @@ const Logic = (() => {
   function renderOverlays() {
     if (!overlayRoot) { overlayRoot = h('div', { id: 'overlays' }); document.body.appendChild(overlayRoot); }
     overlayRoot.replaceChildren();
+    if (locked) { overlayRoot.appendChild(lockScreen()); return; }
     if (ui.migrate && Cloud.user) overlayRoot.appendChild(migrateSheet());
     else if (ui.login && Cloud.enabled && !Cloud.user) overlayRoot.appendChild(loginSheet());
     else if (ui.celebrate) overlayRoot.appendChild(celebrateLayer());
@@ -1658,7 +2120,7 @@ const Logic = (() => {
     const big = s('svg', { class: 'big', viewBox: '-32 -50 64 56', 'aria-hidden': 'true' });
     big.appendChild(c.kind === 'meta' ? s('g', { class: 'pop' }, tree(0, 4, 1, c.cat)) : flower(0, 4, 1.7, c.cat, true));
     const close = () => { ui.celebrate = null; renderOverlays(); };
-    const btn = h('button', { class: 'btn ' + c.cat, type: 'button', id: 'celebrate-ok', onclick: close, text: '¡Gracias! 💖' });
+    const btn = h('button', { class: 'btn ' + col(c.cat), type: 'button', id: 'celebrate-ok', onclick: close, text: '¡Gracias! 💖' });
     const box = h('div', { class: 'celebrate', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'cel-h' }, big,
       h('h2', { id: 'cel-h', text: c.phrase }), h('p', { text: c.kind === 'meta' ? '+1 paso hacia tu sueño 🌳' : '+1 flor de ' + CAT_LABEL[c.cat] }),
       state.pet && !state.pet.hidden ? h('p', { class: 'pet-say', text: state.pet.status === 'recuerdo' ? `${state.pet.name} te acompaña 💛` : `${state.pet.name} festeja con vos 🐾` }) : null, btn);
@@ -1721,7 +2183,7 @@ const Logic = (() => {
     const confirming = ui.confirm;
     const cloudPart = !Cloud.enabled ? h('div', { class: 'note empleo' }, h('p', { text: 'Tus datos quedan solo en este dispositivo. Bonita no tiene publicidad ni estadísticas de uso; lo único que se descarga de afuera son las tipografías (Google Fonts).' })) :
       Cloud.user ? h('div', { class: 'stack' }, h('div', { class: 'note empleo' }, h('p', { text: 'Cuenta: ' + (Cloud.user.email || '') + ' · ' + Cloud.status })),
-        h('div', { class: 'row' }, h('button', { class: 'btn ghost small', type: 'button', onclick: () => { Cloud.signOut(); close(); }, text: 'Cerrar sesión' }),
+        h('div', { class: 'row' }, h('button', { class: 'btn ghost small', type: 'button', id: 'logout', onclick: () => { if (state.cycle.starts.length || state.checkins.length) { ui.confirm = '__logout'; renderOverlays(); } else { Cloud.signOut(); close(); } }, text: 'Cerrar sesión' }),
           confirming === '__cuenta' ? null : h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ui.confirm = '__cuenta'; renderOverlays(); }, text: 'Borrar mi cuenta' })),
         confirming === '__cuenta' ? h('div', { class: 'note ocio' }, h('p', { text: 'Se borra tu cuenta y todos tus datos de la nube. No se puede deshacer.' }),
           h('button', { class: 'btn ocio small', type: 'button', onclick: async () => { const m = await Cloud.deleteAccount(); ui.confirm = null; close(); showToast(m || 'Cuenta borrada. ¡Gracias por todo!'); }, text: 'Sí, borrar cuenta' }),
@@ -1745,10 +2207,17 @@ const Logic = (() => {
         h('div', null, h('button', { class: 'btn salud', type: 'submit', text: 'Guardar' }))),
       h('div', { class: 'row' }, h('span', { class: 'spacer', text: state.pet ? `Mi compañero: ${state.pet.name}` + (state.pet.hidden ? ' (oculto)' : '') : 'Mi compañero' }),
         h('button', { type: 'button', class: 'seg-btn comida', id: 'open-compa-settings', onclick: () => { ui.settings = false; renderOverlays(); openCompa(); }, text: state.pet ? 'Ver' : 'Sumar' })),
+      ui.confirm === '__logout' ? h('div', { class: 'note ocio' }, h('p', { text: 'Tu ciclo y tus registros de sueño y ánimo están solo en este celu y se borran al cerrar sesión. ¿Los descargás antes?' }),
+        h('button', { class: 'btn ocio small', type: 'button', onclick: () => { exportData(); ui.confirm = null; Cloud.signOut(); close(); }, text: 'Descargar y salir' }),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ui.confirm = null; Cloud.signOut(); close(); }, text: 'Salir igual' }),
+        h('button', { class: 'btn ghost small', type: 'button', onclick: () => { ui.confirm = null; renderOverlays(); }, text: 'Cancelar' })) : null,
+      pinSettings(),
+      h('div', { class: 'row' }, h('span', { class: 'spacer', text: 'Mis datos' }),
+        h('button', { type: 'button', class: 'seg-btn salud', id: 'export', onclick: exportData, text: '⬇️ Descargar' })),
       h('div', { class: 'row' }, h('span', { class: 'spacer', text: 'Sonido al cumplir algo' }),
         h('button', { type: 'button', class: 'seg-btn salud', id: 'sound-toggle', 'aria-pressed': String(state.sound), onclick: () => { state.sound = !state.sound; save(); renderOverlays(); }, text: state.sound ? 'Activado' : 'Apagado' })),
-      h('div', { class: 'row' }, h('span', { class: 'spacer', text: 'Mostrar calorías en números' }),
-        h('button', { type: 'button', class: 'seg-btn comida', id: 'numbers-toggle', 'aria-pressed': String(state.showNumbers), onclick: () => { state.showNumbers = !state.showNumbers; commit(); }, text: state.showNumbers ? 'Sí' : 'No, solo barras' })),
+      h('div', { class: 'row' }, h('span', { class: 'spacer', text: 'Contar calorías (opcional)' }),
+        h('button', { type: 'button', class: 'seg-btn comida', id: 'numbers-toggle', 'aria-pressed': String(state.calorias), onclick: () => { state.calorias = !state.calorias; commit(); }, text: state.calorias ? 'Sí' : 'No' })),
       confirming === '__all' ?
         h('div', { class: 'note ocio' }, h('p', { text: 'Se borran todas tus tareas, sueños, comidas y flores. No se puede deshacer.' }),
           h('button', { class: 'btn ocio small', type: 'button', id: 'wipe-yes', onclick: () => { const keepName = state.name; state = L.sanitizeState({ name: keepName }); Media.clear().catch(() => {}); ui.compa.media = null; ui.confirm = null; commit(); close(); showToast('Listo, empezaste de cero. 🌱'); }, text: 'Sí, borrar todo' }),
@@ -1773,10 +2242,12 @@ const Logic = (() => {
       h('span', { class: 'hero-chip', text: tdy.length ? `✓ ${hechas}/${tdy.length} hechas` : '✓ Día libre' }),
       h('span', { class: 'hero-chip', text: `🌸 ${flores} ${flores === 1 ? 'flor' : 'flores'}` })];
     if (en) chips.push(h('span', { class: 'hero-chip', text: { alta: '⚡ A full', media: '🔋 Normal', baja: '🪫 Bajón' }[en] }));
+    const ci = L.cycleInfo(state.cycle, tt); if (ci) chips.push(h('span', { class: 'hero-chip', text: L.PHASE_INFO[ci.phase].emoji + ' ' + L.PHASE_INFO[ci.phase].nombre }));
     document.getElementById('hero-stats').replaceChildren(...chips);
     document.getElementById('today-label').textContent = prettyDate(today());
+    if (locked) { document.getElementById('view').replaceChildren(); renderOverlays(); return; } // bloqueada: sin datos en pantalla
     const v = ui.tab;
-    const content = v === 'hoy' ? viewHoy() : v === 'semana' ? viewSemana() : v === 'comida' ? viewComida() : v === 'suenos' ? viewSuenos() : v === 'celu' ? viewCelu() : v === 'foto' ? viewFoto() : v === 'compa' ? viewCompa() : viewJardin();
+    const content = v === 'hoy' ? viewHoy() : v === 'semana' ? viewSemana() : v === 'cuerpo' ? viewCuerpo() : v === 'libros' ? viewLibros() : v === 'suenos' ? viewSuenos() : v === 'celu' ? viewCelu() : v === 'foto' ? viewFoto() : v === 'compa' ? viewCompa() : viewJardin();
     document.getElementById('view').replaceChildren(...content.flat().filter(Boolean));
     document.querySelectorAll('.tab').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === v)));
     renderOverlays();

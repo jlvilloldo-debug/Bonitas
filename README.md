@@ -38,6 +38,15 @@ preparar_android.py, UsoPlugin.java → app de Android (la arma GitHub)
 
 Notas: es una versión de prueba (firma de depuración). Para instalar una versión nueva puede hacer falta desinstalar la anterior; con cuenta de Supabase los datos vuelven solos. Para Play Store hace falta una firma propia (se arma en la etapa de publicación).
 
+## Tanda 1: cuerpo, bienestar, libros y privacidad
+
+- **Hoy:** check-in de 30 segundos (ánimo, estrés, energía, sueño), cruces del día ("dormiste poco y estás premenstrual: agenda liviana"), aviso suave de agotamiento, 3 prioridades en línea de tiempo y modo día difícil con respiración guiada.
+- **Cuerpo:** ciclo menstrual (fases, predicción, calendario, síntomas), historial de sueño y ánimo, y comida (las calorías vienen apagadas y se activan en Ajustes).
+- **Libros:** sugerencias según ánimo, tiempo libre y tipo; reto semanal de lectura; biblioteca personal.
+- **Semana:** resumen visual (tareas, flores, sueño, ánimo, lectura).
+- **Áreas:** Estudio, Trabajo, Hogar, Familia, Salud, Ocio y Para mí (los datos viejos se migran solos).
+- **Privacidad:** el ciclo y los registros de sueño y ánimo **nunca se suben a la nube**; bloqueo con PIN (se guarda solo un hash con sal) y descarga de todos los datos. El PIN bloquea la app; los datos del celu todavía no están cifrados (próxima tanda).
+
 ## Mi compañero (mascota)
 
 La usuaria suma a su mascota (perro, gato o conejo): Bonita la dibuja con los colores de su foto, la muestra en Hoy con un mensaje diario y festeja con ella cada logro. Tiene modo "Ya no está" (recuerdo) con un tono cuidado, sin avisos ni presiones, arcoíris y mensaje en la fecha que elija. Se puede ocultar o borrar en un toque.
